@@ -70,6 +70,10 @@
   flex: 0 0 auto;
   gap: 2px;
 }
+.session-mode .session-codex-composer .session-composer-subagent-summary {
+  display: inline-flex;
+  min-width: 0;
+}
 .session-mode .session-codex-composer .session-composer-actions {
   display: flex;
   align-items: center;
@@ -543,6 +547,25 @@
 /* Size changes at breakpoints must not animate through undersized touch targets. */
 .session-mode .session-codex-composer button {
   transition-property: background-color, color, border-color, opacity;
+}
+
+@container compact-composer (max-width: 700px) {
+  .session-mode .session-codex-composer .session-composer-subagent-summary {
+    display: none;
+  }
+  .session-mode
+    .session-codex-composer
+    [data-composer-workspace-trigger="true"] {
+    width: 44px;
+    min-width: 44px;
+    padding-inline: 0;
+  }
+  .session-mode
+    .session-codex-composer
+    [data-composer-workspace-trigger="true"]
+    > span {
+    display: none;
+  }
 }
 
 .session-mode .session-followup-queue-recovery button.session-followup-queue-retry {

@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@session/components/ui/dialog";
+  PopoverDescription,
+  PopoverHeader,
+  PopoverTitle,
+} from "@session/components/ui/popover";
 import { Button } from "@session/components/ui/button";
 import { useConfigStore } from "@session/components/codex/stores/useConfigStore";
 import { useCodexStore } from "@session/components/codex/stores/useCodexStore";
@@ -67,6 +65,7 @@ export function ExecutionLocationPanel({
     [error, setError] = useState<string | null>(initial.error),
     [busy, setBusy] = useState(false),
     [edit, setEdit] = useState(false),
+    [editingEnvironment, setEditingEnvironment] = useState<number | null>(null),
     [configuration, setConfiguration] = useState<LocalEnvironment[]>([]),
     [records, setRecords] = useState<ExecutionRecord[]>([]),
     [matches, setMatches] = useState<
@@ -316,39 +315,25 @@ export function ExecutionLocationPanel({
     ),
     existing = !!useCodexStore((state) => state.currentThreadId);
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogContent className="max-h-[85dvh] max-w-xl overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>本地工作环境</DialogTitle>
-          <DialogDescription>
+    <div className="max-h-[min(78dvh,34rem)] overflow-y-auto p-3 text-sm">
+        <PopoverHeader className="mb-3">
+          <PopoverTitle>本地工作环境</PopoverTitle>
+          <PopoverDescription>
             这些设置用于新会话。已有会话继续使用原工作目录和权限；准备命令只在你确认后执行。
-          </DialogDescription>
-        </DialogHeader>
+          </PopoverDescription>
+        </PopoverHeader>
         <p className="break-all text-xs text-muted-foreground">{root}</p>
-        <label className="grid gap-1 text-sm">
-          执行位置
-          <select
-            aria-label="新会话执行位置"
-            value={mode}
-            onChange={(event) =>
-              setMode(event.target.value as "local" | "worktree")
-            }
-            className="rounded-md border bg-background p-2"
-          >
-            <option value="local">当前项目目录</option>
-            <option value="worktree">独立工作树</option>
-          </select>
-        </label>
-        <label className="grid gap-1 text-sm">
+        <div className="mt-3 grid grid-cols-2 gap-2 rounded-md border bg-muted/20 p-1">
+          {(["local", "worktree"] as const).map((value) => (
+            <Button key={value} type="button" size="sm" variant={mode === value ? "secondary" : "ghost"} aria-pressed={mode === value} onClick={() => setMode(value)}>
+              {value === "local" ? "当前项目目录" : "独立工作树"}
+            </Button>
+          ))}
+        </div>
+        {mode === "worktree" && <label className="mt-3 grid gap-1 text-xs">
           基础分支
           <select
             aria-label="工作树基础分支"
-            disabled={mode !== "worktree"}
             value={selection.baseBranch}
             onChange={(event) =>
               setSelection((value) => ({
@@ -356,18 +341,18 @@ export function ExecutionLocationPanel({
                 baseBranch: event.target.value,
               }))
             }
-            className="rounded-md border bg-background p-2"
+            className="h-9 rounded-md border bg-background px-2"
           >
             <option value="">当前 HEAD</option>
             {branches.map((branch) => (
               <option key={branch}>{branch}</option>
             ))}
           </select>
-        </label>
-        <p className="text-xs text-muted-foreground">
-          分支选择只决定新工作树的起点，不检出或改变原项目分支。
-        </p>
-        <label className="grid gap-1 text-sm">
+        </label>}
+        {mode === "worktree" && <p className="mt-1 text-xs text-muted-foreground">
+          分支只决定新工作树的起点，不检出或改变原项目分支。
+        </p>}
+        <label className="mt-3 grid gap-1 text-xs">
           设置环境
           <select
             aria-label="本地设置环境"
@@ -380,7 +365,7 @@ export function ExecutionLocationPanel({
                 runSetup: false,
               }))
             }
-            className="rounded-md border bg-background p-2"
+            className="h-9 rounded-md border bg-background px-2"
           >
             <option value="">不执行设置命令</option>
             {data?.environments.map((value) => (
@@ -391,14 +376,15 @@ export function ExecutionLocationPanel({
           </select>
         </label>
         {selection.environmentId && !selected && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="mt-2 text-sm text-destructive">
             已选择的环境不可用；不会自动替换。
           </p>
         )}
         {selected && (
-          <div className="space-y-2 rounded-md border p-3 text-sm">
-            <p>新会话将在所选目录执行：</p>
-            <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">
+          <details className="mt-3 rounded-md border p-2 text-xs" open>
+            <summary className="cursor-pointer font-medium">命令预览与执行确认</summary>
+            <div className="mt-2 space-y-2">
+            <pre className="max-h-20 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 font-mono text-[11px]">
               {[selected.command.program, ...selected.command.args]
                 .map((arg) => JSON.stringify(arg))
                 .join(" ")}
@@ -420,22 +406,29 @@ export function ExecutionLocationPanel({
               />
               我确认创建新会话时执行以上命令
             </label>
-          </div>
+            </div>
+          </details>
         )}
         <Button
           type="button"
           variant="outline"
+          size="sm"
+          className="mt-3 w-full justify-between"
+          aria-expanded={edit}
           onClick={() => setEdit((value) => !value)}
         >
-          配置项目设置命令
+          环境设置
+          <span aria-hidden="true">{edit ? "⌃" : "⌄"}</span>
         </Button>
         {edit && (
-          <div className="space-y-3 rounded-md border p-3">
+          <div className="mt-2 space-y-3 rounded-md border p-2">
             <p className="text-xs text-muted-foreground">
               每个项目可保存多个设置环境。程序和参数分别传入；保存不会执行命令。
             </p>
             {configuration.map((environment, index) => (
-              <div key={index} className="space-y-2 rounded-md bg-muted/40 p-2">
+              <details key={index} open={editingEnvironment === index} onToggle={(event) => { if (event.currentTarget.open) setEditingEnvironment(index); else if (editingEnvironment === index) setEditingEnvironment(null); }} className="rounded-md bg-muted/40 p-2">
+                <summary className="cursor-pointer text-xs">{environment.name || `环境 ${index + 1}`}</summary>
+                <div className="mt-2 space-y-2">
                 <label className="grid gap-1 text-xs">
                   环境名称
                   <input
@@ -450,7 +443,7 @@ export function ExecutionLocationPanel({
                         ),
                       )
                     }
-                    className="rounded border bg-background p-2"
+                    className="h-8 rounded border bg-background px-2"
                   />
                 </label>
                 <label className="grid gap-1 text-xs">
@@ -474,7 +467,7 @@ export function ExecutionLocationPanel({
                         ),
                       )
                     }
-                    className="rounded border bg-background p-2 font-mono"
+                    className="h-8 rounded border bg-background px-2 font-mono"
                   />
                 </label>
                 <label className="grid gap-1 text-xs">
@@ -499,7 +492,7 @@ export function ExecutionLocationPanel({
                         ),
                       )
                     }
-                    className="h-20 rounded border bg-background p-2 font-mono"
+                    className="h-16 rounded border bg-background p-2 font-mono"
                   />
                 </label>
                 <Button
@@ -514,12 +507,14 @@ export function ExecutionLocationPanel({
                 >
                   移除此环境
                 </Button>
-              </div>
+                </div>
+              </details>
             ))}
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
                 variant="outline"
+                size="sm"
                 disabled={configuration.length >= 20}
                 onClick={() =>
                   setConfiguration((values) => [
@@ -538,18 +533,22 @@ export function ExecutionLocationPanel({
                 type="button"
                 disabled={!data || busy}
                 onClick={() => void saveConfig()}
+                size="sm"
               >
                 保存环境配置
               </Button>
             </div>
           </div>
         )}
-        {records
+        <details className="mt-3 rounded-md border border-amber-500/40 p-2">
+          <summary className="cursor-pointer text-xs font-medium">待核对创建记录</summary>
+          <div className="mt-2 space-y-2">
+          {records
           .filter((record) => !["completed", "failed"].includes(record.phase))
           .map((record) => (
             <div
               key={record.id}
-              className="space-y-2 rounded-md border border-amber-500/40 p-3 text-sm"
+              className="space-y-2 text-sm"
             >
               <p>创建结果待核对</p>
               <p className="break-all text-xs">{record.cwd ?? record.root}</p>
@@ -616,6 +615,8 @@ export function ExecutionLocationPanel({
               )}
             </div>
           ))}
+          </div>
+        </details>
         {corrupt && (
           <Button
             type="button"
@@ -658,7 +659,6 @@ export function ExecutionLocationPanel({
             当前已打开的会话不会切换工作目录。
           </p>
         )}
-      </DialogContent>
-    </Dialog>
+    </div>
   );
 }

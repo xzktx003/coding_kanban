@@ -62,7 +62,7 @@
   position: fixed;
   display: flex;
   flex-direction: column;
-  width: min(318px, calc(100vw - 16px));
+  width: min(318px, calc(100vw - 24px));
   min-height: 124px;
   padding: 11px 12px 9px;
   border-radius: 16px;

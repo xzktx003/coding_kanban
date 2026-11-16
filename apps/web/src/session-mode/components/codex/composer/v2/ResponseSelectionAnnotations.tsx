@@ -309,6 +309,7 @@ export function ResponseSelectionAnnotations({
     editing &&
     (markers.find((marker) => marker.id === editing.id)?.point ??
       editing.point);
+  const editorWidth = Math.min(318, Math.max(0, window.innerWidth - 24));
   if (!portal || disabled || !visible) return null;
   return createPortal(
     <div className="session-response-annotations" data-response-selection-ui>
@@ -382,7 +383,7 @@ export function ResponseSelectionAnnotations({
           style={{
             left: Math.max(
               8,
-              Math.min(editorPoint.x + 10, window.innerWidth - 302),
+              Math.min(editorPoint.x + 10, window.innerWidth - editorWidth - 8),
             ),
             top: Math.max(8, Math.min(editorPoint.y, window.innerHeight - 165)),
           }}

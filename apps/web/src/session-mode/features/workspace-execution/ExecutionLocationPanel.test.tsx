@@ -59,9 +59,7 @@ it("revokes an open workspace panel on a same-value account event and blocks its
       onClose={close}
     />,
   );
-  fireEvent.click(
-    await screen.findByRole("button", { name: "配置项目设置命令" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "环境设置" }));
   await waitFor(() => expect(api.list).toHaveBeenCalledOnce());
   act(() => resetGoalCompletionScope());
   expect(close).toHaveBeenCalledOnce();

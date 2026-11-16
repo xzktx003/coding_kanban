@@ -65,6 +65,7 @@
 - 排队/引导、Enter与审查方式三个本机偏好逐字段保存，多页修改不同字段互不覆盖；失败保留当前选择并提供重试，见[偏好多页验收](designs/session-render-alignment/followup-preferences-multitab-20261027.md)。
 
 - 会话输入区的运行变更、待回答问题、排队消息、Goal 及关联提示统一以半透明、有界滚动层悬浮；可按当前会话临时收起或展开，当前界面观察到提示全消失后恢复展开。状态与需核对入口仍可见，提示显隐不挤压正文。见[悬浮提示栏](designs/session-render-alignment/composer-floating-rail-20261102.md)。
+- Codex Composer 的补充说明回执只在“输入状态与消息队列”面板中只读展示，按当前线程、连接 scope、turn/client 身份和分页去重；不会写入 transcript，也不会因查看回执触发发送、resume 或重放。工作环境入口位于 Composer 工具栏 Popover 内，面板有界滚动并保留当前项目/Worktree、环境命令确认、环境设置和未知创建记录核对。
 
 - 新聊天默认（模型/权限/推理强度等12项）与当前 Agent/指令类型偏好同样逐字段保存，多页只改自己选的字段；权限成对写入不产生菜单外组合，损坏字段回落默认，旧整map备份只读不回写。另一页的选择在挂载期间即时生效，见[设备偏好多页验收](designs/session-render-alignment/device-preferences-multitab-20261028.md)。
 - 在完整访问权限下把推理强度提到 ultra 会先按插件语义发问，确认前不写入任何设置：三个出口分别是继续使用完整访问权限（保持权限不变）、继续（先降到请求批准再应用）、取消（已保存的强度原样不动）；权限未确认时不发问，降低强度或已是 ultra 时不发问。会话滑条、模型选择、默认恢复、最近模型和「提高推理强度」与设置面板共用这道门，见[Ultra 与完整访问确认门](designs/session-render-alignment/ultra-full-access-gate-20261028.md)。

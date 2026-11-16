@@ -24,6 +24,7 @@ import { Pencil, Code2, Search } from "lucide-react";
 import {
   followupService,
   followupParameters,
+  useFollowupStore,
 } from "@session/services/followupService";
 import { useCodexSendBlockReason } from "@session/hooks/useCodexSendBlockReason";
 import { createSideChat } from "@session/services/conversationActions";
@@ -91,6 +92,7 @@ import {
   ClipboardCheck,
 } from "lucide-react";
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
+import type { ServerNotification } from "@session/bindings";
 import type { ThreadGoal } from "@session/bindings/v2";
 import { useThreadGoal } from "@session/components/codex/hooks/useThreadGoal";
 import { useCodexStore } from "@session/components/codex/stores/useCodexStore";
@@ -137,8 +139,12 @@ import {
 import { captureCodexOperationScope, isCodexOperationScopeCurrent } from "@session/services/codexOperationScope";
 import { NativeQueueSettingsNotice } from "./NativeQueueSettingsNotice";
 import { ExecutionLocationPicker } from "@session/features/workspace-execution/ExecutionLocationPicker";
+import { CodexSteerReceipts } from "../thread/CodexSteerReceipts";
+import { useCodexDeliveryStore } from "@session/stores/useCodexDeliveryStore";
 import { RealtimeVoiceButton, type RealtimeVoiceControl } from "@session/features/realtime-voice/RealtimeVoiceButton";
 import type { VoicePhase } from "@session/features/realtime-voice/controller";
+
+const EMPTY_CODEX_EVENTS: ServerNotification[] = [];
 
 const DrawingEditor = lazy(() => import("./v2/DrawingEditor").then((module) => ({ default: module.DrawingEditor })));
 const RichDraftEditor = lazy(() => import("./v2/RichDraftEditor").then((module) => ({ default: module.RichDraftEditor })));
@@ -188,6 +194,26 @@ export function Composer({
       inputFocusTrigger: s.inputFocusTrigger,
     })),
   );
+  const currentThreadEvents = useCodexStore(
+    (state) =>
+      currentThreadId
+        ? state.events[currentThreadId] ?? EMPTY_CODEX_EVENTS
+        : EMPTY_CODEX_EVENTS,
+  );
+  const deliveryEntries = useCodexDeliveryStore((state) => state.entries);
+  const steerReceiptRevision = useFollowupStore(
+    (state) => state.threads[currentThreadId ?? ""]?.revision ?? 0,
+  );
+  const pendingSteerClientIds = Object.values(deliveryEntries)
+    .filter(
+      (entry) =>
+        entry.threadId === currentThreadId &&
+        entry.status !== "queued" &&
+        entry.status !== "cancelled" &&
+        entry.status !== "failed" &&
+        entry.status !== "uncertain",
+    )
+    .map((entry) => entry.id);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const owner = sessionDraftKey("codex", currentThreadId, cwd);
   const voicePhase = voiceState?.owner === owner ? voiceState.phase : "idle";
@@ -1284,7 +1310,13 @@ export function Composer({
                 ) : (
                   <AccessModePopover threadId={currentThreadId} />
                 )}
-                <SubagentSummary root={currentThreadId} />
+                <ExecutionLocationPicker
+                  owner={owner}
+                  disabled={sending || !!resuming[owner]}
+                />
+                <span className="session-composer-subagent-summary">
+                  <SubagentSummary root={currentThreadId} />
+                </span>
               </div>
               <div className="session-composer-actions flex items-center gap-2">
                 <ContextWindowWidget />
@@ -1386,10 +1418,6 @@ export function Composer({
         </div>
         </div>
       )}
-      <div className="flex min-w-0 items-center px-1 pt-1">
-        <ExecutionLocationPicker owner={owner} disabled={sending || !!resuming[owner]} />
-        {currentThreadId && <span className="truncate text-[11px] text-muted-foreground">用于新会话</span>}
-      </div>
       {detailsOwner === owner && (
         <ComposerSheet
           title="输入状态与消息队列"
@@ -1400,6 +1428,14 @@ export function Composer({
           }}
         >
           <ComposerEnterSettings />
+          {currentThreadId && (
+            <CodexSteerReceipts
+              threadId={currentThreadId}
+              events={currentThreadEvents}
+              pendingClientIds={pendingSteerClientIds}
+              revision={steerReceiptRevision}
+            />
+          )}
           {settingsError && (
             <p role="alert">
               会话设置保存失败：{settingsError}
