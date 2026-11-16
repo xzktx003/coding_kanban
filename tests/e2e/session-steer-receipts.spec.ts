@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { installSessionUxFixture, seedSessionUx } from "./session-ux-fixture";
 import { liveStream } from "./session-sse-fixture";
+import { openComposerStatus } from "./session-composer-actions";
 for (const [width, ambiguous] of [
   [1440, false],
   [393, false],
@@ -58,16 +59,37 @@ for (const [width, ambiguous] of [
         .getByRole("button", { name: /Agent: Codex 中文会话 0/ })
         .first()
         .click();
+      // Steer receipts are provenance records for the composer status sheet.
+      // They must never be appended to the transcript as a new historical user turn.
       await expect(
         page.locator('[data-steer-receipt="operation-one"]'),
-      ).toBeVisible();
+      ).toHaveCount(0);
       await expect(
         page.getByText("已发送的补充说明", { exact: true }),
+      ).toHaveCount(0);
+      await openComposerStatus(page);
+      const statusSheet = page.getByRole("dialog", {
+        name: "输入状态与消息队列",
+        exact: true,
+      });
+      await expect(
+        statusSheet.locator('[data-steer-receipt="operation-one"]'),
+      ).toBeVisible();
+      await expect(
+        statusSheet.getByText("已发送的补充说明", { exact: true }),
       ).toHaveCount(2);
       const beforeRefresh = reads.length;
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(
         page.locator('[data-steer-receipt="operation-one"]'),
+      ).toHaveCount(0);
+      await openComposerStatus(page);
+      const refreshedStatusSheet = page.getByRole("dialog", {
+        name: "输入状态与消息队列",
+        exact: true,
+      });
+      await expect(
+        refreshedStatusSheet.locator('[data-steer-receipt="operation-one"]'),
       ).toBeVisible();
       expect(reads.length).toBeGreaterThan(beforeRefresh);
       await page.evaluate(async () => {
@@ -108,7 +130,7 @@ for (const [width, ambiguous] of [
         }));
       });
       await expect(
-        page.locator('[data-steer-receipt="operation-one"]'),
+        refreshedStatusSheet.locator('[data-steer-receipt="operation-one"]'),
       ).toBeVisible();
       await page.evaluate(async () => {
         const path =
@@ -149,15 +171,21 @@ for (const [width, ambiguous] of [
       });
       if (ambiguous)
         await expect(
-          page.locator('[data-steer-receipt="operation-one"]'),
+          refreshedStatusSheet.locator('[data-steer-receipt="operation-one"]'),
         ).toBeVisible();
       else
         await expect(
-          page.locator('[data-steer-receipt="operation-one"]'),
+          refreshedStatusSheet.locator('[data-steer-receipt="operation-one"]'),
         ).toHaveCount(0);
       await expect(
-        page.locator('[data-steer-receipt="operation-two"]'),
+        refreshedStatusSheet.locator('[data-steer-receipt="operation-two"]'),
       ).toBeVisible();
+      await refreshedStatusSheet
+        .getByRole("button", { name: "关闭面板", exact: true })
+        .click();
+      await expect(
+        page.locator('[data-steer-receipt="operation-two"]'),
+      ).toHaveCount(0);
       expect(
         fixture.calls.filter((call) =>
           /followups|turn\/(?:start|steer)|thread\/resume/.test(call.path),
@@ -256,12 +284,17 @@ test("a busy shared status worker does not turn an unstarted receipt read into a
       .getByRole("button", { name: /Agent: Codex 中文会话 0/ })
       .first()
       .click();
+    await openComposerStatus(page);
+    const statusSheet = page.getByRole("dialog", {
+      name: "输入状态与消息队列",
+      exact: true,
+    });
     await page.waitForTimeout(10_500);
     expect(receiptReads).toBe(0);
     await expect(page.getByText("补充说明读取超时，请重试。")).toHaveCount(0);
     await page.evaluate(() => (window as any).__releaseSteerBusyWorker());
     await expect(
-      page.locator('[data-steer-receipt="queued-operation"]'),
+      statusSheet.locator('[data-steer-receipt="queued-operation"]'),
     ).toBeVisible({ timeout: 20_000 });
     expect(receiptReads).toBe(1);
     expect(

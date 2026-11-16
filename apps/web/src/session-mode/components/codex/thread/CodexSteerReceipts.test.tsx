@@ -79,13 +79,25 @@ beforeEach(() => {
   );
 });
 afterEach(() => vi.unstubAllGlobals());
+it("does not render provenance records on an unsupported surface", () => {
+  const view = render(
+    <CodexSteerReceipts
+      threadId="thread"
+      events={[]}
+      pendingClientIds={[]}
+      revision={1}
+      surface={"transcript" as never}
+    />,
+  );
+  expect(view.container.childElementCount).toBe(0);
+});
 it("keeps a second view's read alive when the first view of the same thread unmounts", async () => {
   vi.mocked(fetch)
     .mockImplementationOnce((_input, init) => new Promise((_resolve, reject) => {
       init?.signal?.addEventListener("abort", () => reject(init?.signal?.reason), { once: true });
     }))
     .mockResolvedValue(response([receipt()]));
-  const props = { threadId: "thread", events: [], pendingClientIds: [], revision: 1 };
+  const props = { threadId: "thread", events: [], pendingClientIds: [], revision: 1, surface: "composer-status" as const };
   const first = render(<CodexSteerReceipts {...props} />);
   const second = render(<CodexSteerReceipts {...props} />);
   try {
@@ -103,7 +115,7 @@ it("keeps a second view's read alive when the first view of the same thread unmo
 it("cancels only the queued view when it unmounts before admission", async () => {
   let finish!: (value: Response) => void;
   vi.mocked(fetch).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-  const props = { threadId: "thread", events: [], pendingClientIds: [], revision: 1 };
+  const props = { threadId: "thread", events: [], pendingClientIds: [], revision: 1, surface: "composer-status" as const };
   const first = render(<CodexSteerReceipts {...props} />);
   const second = render(<CodexSteerReceipts {...props} />);
   try {
@@ -135,6 +147,7 @@ it("waits for the shared status worker without treating queue time as a read tim
       events={[]}
       pendingClientIds={[]}
       revision={1}
+      surface="composer-status"
     />,
   );
   try {
@@ -174,6 +187,7 @@ it("reports a bounded admission timeout and permits an explicit retry", async ()
       events={[]}
       pendingClientIds={[]}
       revision={1}
+      surface="composer-status"
     />,
   );
   try {
@@ -214,6 +228,7 @@ it("times out an active read even if its transport ignores abort and frees the s
       events={[]}
       pendingClientIds={[]}
       revision={1}
+      surface="composer-status"
     />,
   );
   try {
@@ -263,7 +278,7 @@ it("cancels a response body stalled after headers when the read deadline expires
     start(controller) { controller.enqueue(new TextEncoder().encode('{"data":[')); },
     cancel: cancelBody,
   })));
-  const view = render(<CodexSteerReceipts threadId="thread" events={[]} pendingClientIds={[]} revision={1} />);
+  const view = render(<CodexSteerReceipts threadId="thread" events={[]} pendingClientIds={[]} revision={1} surface="composer-status" />);
   try {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -282,6 +297,7 @@ it("restores explicitly marked accepted input after refresh with captured curren
       events={[]}
       pendingClientIds={[]}
       revision={1}
+      surface="composer-status"
     />,
   );
   expect(await screen.findByText("same accepted supplement")).toBeTruthy();
@@ -306,6 +322,7 @@ it("removes only exact native clientId+turn matches and does not deduplicate equ
       events={[event("client-one")]}
       pendingClientIds={[]}
       revision={1}
+      surface="composer-status"
     />,
   );
   await waitFor(() =>
@@ -317,6 +334,7 @@ it("removes only exact native clientId+turn matches and does not deduplicate equ
       events={[event("client-one"), event("client-two")]}
       pendingClientIds={[]}
       revision={1}
+      surface="composer-status"
     />,
   );
   await waitFor(() =>
@@ -337,6 +355,7 @@ it("replaces a bounded page and releases records when hidden, then restores with
         events={[]}
         pendingClientIds={[]}
         revision={1}
+      surface="composer-status"
       />
     </TranscriptDetailVisibility.Provider>,
   );
@@ -351,6 +370,7 @@ it("replaces a bounded page and releases records when hidden, then restores with
         events={[]}
         pendingClientIds={[]}
         revision={1}
+      surface="composer-status"
       />
     </TranscriptDetailVisibility.Provider>,
   );
@@ -362,6 +382,7 @@ it("replaces a bounded page and releases records when hidden, then restores with
         events={[]}
         pendingClientIds={[]}
         revision={1}
+      surface="composer-status"
       />
     </TranscriptDetailVisibility.Provider>,
   );
@@ -386,6 +407,7 @@ it("revokes a same-value account/read scope and ignores a late page", async () =
       events={[]}
       pendingClientIds={[]}
       revision={1}
+      surface="composer-status"
     />,
   );
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
@@ -411,6 +433,7 @@ it("rejects an oversized page before parsing or rendering and allows explicit re
       events={[]}
       pendingClientIds={[]}
       revision={1}
+      surface="composer-status"
     />,
   );
   expect((await screen.findByRole("alert")).textContent).toContain("超过");
@@ -430,6 +453,7 @@ it("preserves distinct source receipts when native client identity is ambiguous,
       events={[event("client-one")]}
       pendingClientIds={["client-one"]}
       revision={1}
+      surface="composer-status"
     />,
   );
   await waitFor(() =>
@@ -459,6 +483,7 @@ it("retains readable native non-text references without fetching, decoding or ex
       events={[]}
       pendingClientIds={[]}
       revision={1}
+      surface="composer-status"
     />,
   );
   expect(

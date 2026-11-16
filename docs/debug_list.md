@@ -4054,3 +4054,4 @@ resize 才回来。
 - 2026-11-14（窄屏手机端点击电脑端后仍回到手机页）：入口只设置 `mode=terminal`，手机触控/尺寸自动判定再次把页面送回手机终端。现电脑端链接带 `desktop=1` 并在手机判定前优先放行；窄屏手机端与电脑端可正常互相切换，相关路由与判定测试通过。
 - 2026-11-16（Codex 旧轮次补充说明误显示在对话末尾）：`CodexTranscript` 通过 `CodexDeliveryEchoes` 挂载 `CodexSteerReceipts`；官方 `turn/steer` 在没有独立 `userMessage` 历史项时无法被精确身份过滤，旧轮次补充说明因此看起来像最后一条用户消息。现将回执移出 transcript，改在 Composer 的“输入状态与消息队列”面板只读显示，继续按 thread/namespace/turn/client、scope、分页和 pending identity 过滤；6 个定向测试、48 项通过。
 - 2026-11-16（工作环境入口占用 Composer 底部空间）：原工作环境设置以独立底栏和 Dialog 展示，手机端压缩了输入区且不符合官方 Codex VS Code 工具栏 Popover 形态。现入口移入 Composer 工具栏，改为有界 Popover；执行位置、Worktree 分支、环境命令确认、单项编辑、待核对记录和 scope/owner 防重复创建保护保持。
+- 2026-11-16（旧 steer 回执回归验收误把状态记录当作历史消息）：补充说明回执属于 Composer 状态面板的显示溯源，不是 transcript userMessage。现为 `CodexSteerReceipts` 增加显式 `composer-status` surface 契约，并将真实浏览器验收改为同时断言正文隐藏、状态面板可见、刷新后仍不回正文、关闭面板后正文保持为空；5 项 steer 浏览器场景通过。

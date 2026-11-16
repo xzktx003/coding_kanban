@@ -2295,3 +2295,4 @@ HistoryProjectsDialog 按需加载前，必须切断 browser-dialog/WorkspaceSwi
 - 2026-11-12（回复选区标注误触发发送）：批注编辑器的独立发送按钮和 Ctrl/Cmd+Enter 路径让“添加到对话”绕过公共输入栏，无法连续累积多个标注。现移除直接发送实现，选区和评论只写入当前会话 composer 草稿，由公共发送/加入队列统一提交；新增无请求及多批注一起入队回归。
 - 2026-11-14：窄屏手机端电脑端跳转循环：仅切换 `mode=terminal` 会被手机触控/尺寸自动判定重新拦回。现使用 `desktop=1` 明确退出手机路由，窄屏电脑端/手机端切换回归通过。
 - 2026-11-16：Codex `turn/steer` 补充说明曾由 `CodexDeliveryEchoes` 追加到 transcript。官方回执缺少独立 userMessage 时，旧轮次说明会显示在对话底部；现移入 Composer 状态面板，只读按精确身份和当前 scope 过滤，避免伪造最后一条用户消息。工作环境设置同步从 Composer 底栏改为工具栏 Popover，保留命令确认、scope/owner 和未知创建记录保护。
+- 2026-11-16：steer 回执的真实浏览器验收曾直接查找 transcript 中的 `data-steer-receipt`，无法防止旧实现把历史补充说明追加到正文。现将回执 surface 显式限制为 `composer-status`，验收覆盖正文隐藏、状态面板展示、刷新和关闭后的正文隔离。

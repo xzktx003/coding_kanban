@@ -174,7 +174,14 @@ export function CodexSteerReceipts(props: {
   events: ServerNotification[];
   pendingClientIds: readonly string[];
   revision: number;
+  /**
+   * Steer receipts are provenance records for the composer status sheet.
+   * Keeping the surface explicit prevents a receipt from being mistaken for a
+   * historical user message if a transcript renderer is changed later.
+   */
+  surface: "composer-status";
 }) {
+  if (props.surface !== "composer-status") return null;
   const visible = useContext(TranscriptDetailVisibility);
   return visible ? <ReceiptPage key={props.threadId} {...props} /> : null;
 }

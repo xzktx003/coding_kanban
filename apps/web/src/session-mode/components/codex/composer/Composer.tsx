@@ -1434,6 +1434,7 @@ export function Composer({
               events={currentThreadEvents}
               pendingClientIds={pendingSteerClientIds}
               revision={steerReceiptRevision}
+              surface="composer-status"
             />
           )}
           {settingsError && (
