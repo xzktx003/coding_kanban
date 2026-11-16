@@ -678,6 +678,57 @@ select optgroup {
   opacity: 0.45;
 }
 
+.top-bar-settings-control {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: rgba(244, 241, 234, 0.8);
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.top-bar-settings-control > span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.top-bar-settings-control strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.top-bar-settings-control small {
+  overflow: hidden;
+  color: rgba(244, 241, 234, 0.45);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.top-bar-settings-control select {
+  flex: 0 0 128px;
+  min-width: 0;
+  align-self: center;
+  padding: 6px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #f4f1ea;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.top-bar-settings-control select:focus-visible {
+  outline: 2px solid rgba(246, 178, 107, 0.75);
+  outline-offset: 1px;
+}
+
 .top-bar-menu-divider {
   height: 1px;
   margin: 4px 2px;

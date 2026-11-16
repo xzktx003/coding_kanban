@@ -53,9 +53,9 @@ export function TaskSettings() {
           </div>
           <div className="flex items-start justify-between gap-2 sm:gap-4 rounded-md border p-3 sm:p-4">
             <div className="flex-1 min-w-0">
-              <p className="text-xs sm:text-sm font-medium">Task completion beep</p>
+              <p className="text-xs sm:text-sm font-medium">通知音</p>
               <p className="text-xs text-muted-foreground">
-                Play a short tone when tasks finish so you can focus away from the screen.
+                任务完成时播放提示音；会话和终端共用此设置。
               </p>
             </div>
             <Select value={enableTaskCompleteBeep} onValueChange={handleTaskCompleteBeepChange}>
@@ -63,9 +63,9 @@ export function TaskSettings() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="never">Never</SelectItem>
-                <SelectItem value="unfocused">Only when unfocused</SelectItem>
-                <SelectItem value="always">Always</SelectItem>
+                <SelectItem value="never">关闭</SelectItem>
+                <SelectItem value="unfocused">仅在未聚焦时</SelectItem>
+                <SelectItem value="always">始终</SelectItem>
               </SelectContent>
             </Select>
           </div>

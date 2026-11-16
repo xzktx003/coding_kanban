@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type { AgentSessionRecord } from "@agent-orchestrator/shared";
 
+import { useSettingsStore } from "../session-mode/stores/settings/useSettingsStore.js";
 import { TOP_BAR_SETTINGS_SECTIONS, TopBar } from "./TopBar.js";
 
 function installDocumentStub() {
@@ -192,6 +193,27 @@ describe("TopBar", () => {
       markup,
       /data-testid="agent-completion-notification-toggle"/,
     );
+  });
+
+  it("exposes the shared session and terminal notification sound setting", () => {
+    const previousMode = useSettingsStore.getState().enableTaskCompleteBeep;
+    useSettingsStore.setState({ enableTaskCompleteBeep: "unfocused" });
+
+    try {
+      const source = readFileSync(
+        new URL("./TopBar.tsx", import.meta.url),
+        "utf8",
+      );
+      assert.match(source, /data-testid="terminal-notification-sound"/);
+      assert.match(source, /aria-label="通知音"/);
+      assert.match(source, /会话和终端共用任务完成提示音/);
+      assert.equal(
+        useSettingsStore.getState().enableTaskCompleteBeep,
+        "unfocused",
+      );
+    } finally {
+      useSettingsStore.setState({ enableTaskCompleteBeep: previousMode });
+    }
   });
 
   it("omits return-last-focus when no callback is provided", () => {

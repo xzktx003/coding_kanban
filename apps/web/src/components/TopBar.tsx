@@ -34,6 +34,10 @@ import type { AgentCompletionNotificationPermission } from "../lib/agent-complet
 import { TERMINAL_SCROLLBACK_LINES } from "../lib/terminal-history-config";
 import { focusActiveTerminalTextarea } from "../lib/terminal-focus";
 import type { VsCodeIframeCacheMode } from "../lib/vscode-cache";
+import {
+  type TaskCompleteBeepMode,
+  useSettingsStore,
+} from "@session/stores/settings";
 
 import {
   HostDropdown,
@@ -273,6 +277,12 @@ export function TopBar({
     useState(false);
   const [isFullscreen, setIsFullscreen] = useState(
     Boolean(document.fullscreenElement),
+  );
+  const enableTaskCompleteBeep = useSettingsStore(
+    (state) => state.enableTaskCompleteBeep,
+  );
+  const setEnableTaskCompleteBeep = useSettingsStore(
+    (state) => state.setEnableTaskCompleteBeep,
   );
 
   useEffect(() => {
@@ -708,6 +718,28 @@ export function TopBar({
                             : "只影响当前浏览器"}
                         </small>
                       </button>
+                      <label
+                        className="top-bar-settings-control"
+                        data-testid="terminal-notification-sound"
+                      >
+                        <span>
+                          <strong>通知音</strong>
+                          <small>会话和终端共用任务完成提示音</small>
+                        </span>
+                        <select
+                          aria-label="通知音"
+                          value={enableTaskCompleteBeep}
+                          onChange={(event) =>
+                            setEnableTaskCompleteBeep(
+                              event.target.value as TaskCompleteBeepMode,
+                            )
+                          }
+                        >
+                          <option value="never">关闭</option>
+                          <option value="unfocused">仅在未聚焦时</option>
+                          <option value="always">始终</option>
+                        </select>
+                      </label>
                       {agentCompletionNotificationsEnabled && (
                         <button
                           className="top-bar-menu-item"
