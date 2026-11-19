@@ -64,6 +64,17 @@ describe("mobile workbench route", () => {
     assert.equal(readMobileWorkbenchLayout({ search: "?view=mobile" }), null);
   });
 
+  it("treats an explicit layout as a mobile route even without view=mobile", () => {
+    assert.equal(
+      isMobileWorkbenchLocation({
+        hash: "",
+        pathname: "/",
+        search: "?layout=narrow",
+      }),
+      true,
+    );
+  });
+
   it("builds a stable mobile layout URL without dropping existing parameters", () => {
     assert.equal(
       mobileWorkbenchLayoutUrl(
@@ -71,6 +82,20 @@ describe("mobile workbench route", () => {
         "narrow",
       ),
       "/?view=mobile&session=s-1&layout=narrow",
+    );
+  });
+
+  it("removes the desktop escape when returning to an explicit mobile layout", () => {
+    assert.equal(
+      mobileWorkbenchLayoutUrl(
+        {
+          pathname: "/",
+          search: "?mode=terminal&desktop=1&session=s-1",
+          hash: "",
+        },
+        "narrow",
+      ),
+      "/?mode=terminal&session=s-1&view=mobile&layout=narrow",
     );
   });
 });

@@ -46,7 +46,12 @@ export function shouldUsePhoneTerminal({
   workbenchMode: WorkbenchMode;
   coarsePointer?: boolean;
 }): boolean {
-  if (new URLSearchParams(location.search).get("desktop") === "1") {
+  const params = new URLSearchParams(location.search);
+  const layout = params.get("layout");
+  if (layout === "wide" || layout === "narrow") {
+    return true;
+  }
+  if (params.get("desktop") === "1") {
     return false;
   }
   if (isMobileWorkbenchLocation(location)) {

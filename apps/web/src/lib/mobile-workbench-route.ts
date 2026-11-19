@@ -23,6 +23,7 @@ export function mobileWorkbenchLayoutUrl(
   );
   url.searchParams.set("view", "mobile");
   url.searchParams.set("layout", layout);
+  url.searchParams.delete("desktop");
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
@@ -37,7 +38,12 @@ export function isMobileWorkbenchLocation({
   }
 
   const params = new URLSearchParams(search);
-  if (params.get("view") === "mobile" || params.get("mobile") === "1") {
+  if (
+    params.get("view") === "mobile" ||
+    params.get("mobile") === "1" ||
+    params.get("layout") === "wide" ||
+    params.get("layout") === "narrow"
+  ) {
     return true;
   }
 

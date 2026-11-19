@@ -129,4 +129,20 @@ describe("mobile terminal mode", () => {
       false,
     );
   });
+
+  it("keeps an explicit narrow layout on the legacy phone path", () => {
+    assert.equal(
+      shouldUsePhoneTerminal({
+        location: {
+          hash: "",
+          pathname: "/",
+          search: "?mode=terminal&desktop=1&layout=narrow",
+        },
+        viewportWidth: 1440,
+        viewportHeight: 900,
+        workbenchMode: "terminal",
+      }),
+      true,
+    );
+  });
 });
