@@ -3,10 +3,67 @@ export const MOBILE_TERMINAL_MAX_FONT_SIZE = 24;
 export const MOBILE_TERMINAL_DEFAULT_FONT_SIZE = 15;
 export const MOBILE_TERMINAL_FONT_SIZE_STORAGE_KEY =
   "mobile-terminal-font-size";
+export const MOBILE_TERMINAL_TOUCH_SLOP = 9;
+export const MOBILE_TERMINAL_TAP_MAX_MS = 450;
+export const MOBILE_TERMINAL_DRAG_HOLD_MS = 450;
 
 export interface TouchPointLike {
   clientX: number;
   clientY: number;
+}
+
+export interface TerminalMouseCell {
+  column: number;
+  row: number;
+}
+
+export function mobileTerminalMouseCell(
+  point: TouchPointLike,
+  screen: Pick<DOMRectReadOnly, "left" | "top" | "width" | "height">,
+  cols: number,
+  rows: number,
+): TerminalMouseCell | null {
+  const x = point.clientX - screen.left;
+  const y = point.clientY - screen.top;
+  if (
+    cols <= 0 ||
+    rows <= 0 ||
+    x < 0 ||
+    y < 0 ||
+    x >= screen.width ||
+    y >= screen.height ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y)
+  )
+    return null;
+  return {
+    column: Math.floor((x * cols) / screen.width) + 1,
+    row: Math.floor((y * rows) / screen.height) + 1,
+  };
+}
+
+export function buildMobileTerminalMouseInput(
+  cell: TerminalMouseCell,
+  scrollLines = 0,
+): string {
+  const at = `;${cell.column};${cell.row}`;
+  if (!scrollLines) return `\x1b[<0${at}M\x1b[<0${at}m`;
+  const button = scrollLines < 0 ? 64 : 65;
+  return `\x1b[<${button}${at}M`.repeat(Math.min(8, Math.abs(scrollLines)));
+}
+
+export function buildMobileTerminalMouseDrag(
+  start: TerminalMouseCell,
+  moves: readonly TerminalMouseCell[],
+): string {
+  const end = moves.at(-1);
+  if (!end) return "";
+  const position = ({ column, row }: TerminalMouseCell) => `;${column};${row}`;
+  return (
+    `\x1b[<0${position(start)}M` +
+    moves.map((cell) => `\x1b[<32${position(cell)}M`).join("") +
+    `\x1b[<0${position(end)}m`
+  );
 }
 
 export interface MobileTerminalScrollState {

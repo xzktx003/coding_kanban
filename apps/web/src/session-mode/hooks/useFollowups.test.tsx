@@ -1,8 +1,9 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-const io = vi.hoisted(() => ({ load: vi.fn() }));
+const io = vi.hoisted(() => ({ load: vi.fn(), archived: vi.fn() }));
 vi.mock("../services/followupService", () => ({
   followupService: { load: io.load },
+  isFollowupThreadArchived: io.archived,
   useFollowupStore: (select: (state: unknown) => unknown) =>
     select({ threads: {}, errors: {} }),
 }));
@@ -20,6 +21,7 @@ beforeEach(() => {
   io.load
     .mockReset()
     .mockResolvedValue({ revision: 1, items: [], paused: null });
+  io.archived.mockReset().mockReturnValue(false);
   useLayoutStore.setState({ view: "agent" });
   root = document.createElement("div");
   root.className = "session-mode";
@@ -113,6 +115,24 @@ it("caps repeated unavailable queue reads at a 15 second interval", async () => 
   expect(io.load).toHaveBeenCalledTimes(5);
   await advance(1);
   expect(io.load).toHaveBeenCalledTimes(6);
+});
+
+it("stops repeated reads of a known archived thread and resumes through an explicit recheck", async () => {
+  io.load.mockImplementationOnce(async () => {
+    io.archived.mockReturnValue(true);
+    throw new Error("archive fixture");
+  }).mockImplementationOnce(async () => {
+    io.archived.mockReturnValue(false);
+    return { revision: 2, items: [], paused: null };
+  });
+  renderHook(() => useFollowups("archived"));
+  await flush();
+  await advance(60000);
+  expect(io.load).toHaveBeenCalledOnce();
+  await act(async () => retryFollowupsNow("archived"));
+  expect(io.load).toHaveBeenCalledTimes(2);
+  await advance(1500);
+  expect(io.load).toHaveBeenCalledTimes(3);
 });
 
 it("pauses preserved composers in another workbench mode or secondary page", async () => {

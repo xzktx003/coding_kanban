@@ -88,6 +88,77 @@ test("official queue is authoritative; captured settings apply before add and ti
   assert.deepEqual(result.items[0].parameters, {});
 });
 
+test("coalesces concurrent queue reads while an intervening submit gets a fresh snapshot", async () => {
+  const f = fixture();
+  const firstRead = f.queue.get("thread");
+  const sameRead = f.queue.get("thread");
+  const send = f.queue.submit(message);
+  const afterSend = f.queue.get("thread");
+  const [first, same, accepted, after] = await Promise.all([firstRead, sameRead, send, afterSend]);
+  assert.equal(first, same);
+  assert.deepEqual(first.items, []);
+  assert.equal(accepted.accepted?.nativeQueuedSubmissionId, "official-1");
+  assert.equal(after.items[0].nativeQueuedSubmissionId, "official-1");
+  assert.equal(f.calls.filter(({ method }) => method === "thread/queue/list").length, 2);
+});
+
+test("a queue notification invalidates a pending snapshot for the next reader", async () => {
+  const f = fixture();
+  const original = f.runtime.call;
+  let release!: () => void;
+  let start!: () => void;
+  const started = new Promise<void>((resolve) => { start = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  f.runtime.call = async (method, params) => {
+    const result = await original(method, params);
+    if (method === "thread/queue/list") {
+      const rows = structuredClone(result);
+      start();
+      await held;
+      return rows;
+    }
+    return result;
+  };
+  const previous = f.queue.get("thread");
+  await started;
+  f.state.items.push({ id: "external-message", clientUserMessageId: "external", input: [] });
+  await f.queue.observe({ method: "thread/queue/changed", params: { threadId: "thread" } });
+  const latest = f.queue.get("thread");
+  release();
+  assert.deepEqual((await previous).items, []);
+  assert.equal((await latest).items[0]?.nativeQueuedSubmissionId, "external-message");
+});
+
+test("a queue read waiting behind an acknowledged write expires without starting a late native read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  const original = f.runtime.call;
+  let release!: () => void;
+  let start!: () => void;
+  const started = new Promise<void>((resolve) => { start = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  f.runtime.call = async (method, params) => {
+    if (method === "thread/settings/update") {
+      start();
+      await held;
+    }
+    return original(method, params);
+  };
+  const send = f.queue.submit(message);
+  await started;
+  const expired = assert.rejects(f.queue.get("thread"), /读取超时/);
+  try {
+    t.mock.timers.tick(16_000);
+    await expired;
+  } finally {
+    release();
+  }
+  assert.equal((await send).accepted?.nativeQueuedSubmissionId, "official-1");
+  await f.queue.drain();
+  assert.equal(f.calls.some(({ method }) => method === "thread/queue/list"), false);
+  assert.equal((await f.queue.get("thread")).items[0].nativeQueuedSubmissionId, "official-1");
+});
+
 test("returns the exact queue acceptance before a slow queue snapshot is readable", async () => {
   const f = fixture();
   const original = f.runtime.call;
@@ -735,4 +806,19 @@ test("accepted direct and queued steer retain display-only content across restar
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("a saved cold-thread rejection no longer blocks the composer as an unknown delivery", async () => {
+  const f = fixture();
+  const original = f.runtime.call;
+  f.runtime.call = async (method, params) => {
+    if (method === "thread/settings/update")
+      throw new Error("thread not found: thread");
+    return original(method, params);
+  };
+  const snapshot = await f.queue.submit(message);
+  assert.equal(snapshot.items[0]?.status, "failed");
+  assert.equal(snapshot.items[0]?.text, message.text);
+  assert.equal(snapshot.paused, null);
+  assert.deepEqual(f.calls.map(({ method }) => method), ["thread/queue/list"]);
 });

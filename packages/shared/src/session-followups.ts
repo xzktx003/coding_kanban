@@ -1,5 +1,7 @@
 import type { NativeInputMention } from "./session-subagents.js";
 import type { ComposerContext } from "./composer-context.js";
+export const CODEX_STATE_READ_TIMEOUT_MS = 16_000;
+export const FOLLOWUP_THREAD_ARCHIVED = "FOLLOWUP_THREAD_ARCHIVED";
 export type FollowupMode = "queue" | "steer" | "replace";
 export type FollowupStatus =
   | "queued"

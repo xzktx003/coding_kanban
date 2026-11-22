@@ -52,9 +52,11 @@ export function DeferredFollowupQueueContent(props: Props) {
   const pending = snapshot.state.items.filter(
     (message) => message.status !== "sent" && message.status !== "cancelled",
   );
-  const status = snapshot.error
-    ? "队列同步失败，正在保留原状态"
-    : `待发消息 ${pending.length} 条${snapshot.state.paused ? " · 已暂停" : ""}`;
+  const status = snapshot.archived
+    ? "会话已归档，已保留已知消息"
+    : snapshot.error
+      ? "队列同步失败，正在保留原状态"
+      : `待发消息 ${pending.length} 条${snapshot.state.paused ? " · 已暂停" : ""}`;
   const pendingPreview = pending
     .slice(0, 2)
     .map((message) => (

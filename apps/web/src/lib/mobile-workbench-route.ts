@@ -4,27 +4,9 @@ export interface MobileWorkbenchLocation {
   search: string;
 }
 
-export type MobileWorkbenchLayout = "wide" | "narrow";
-
-export function readMobileWorkbenchLayout(
-  location: Pick<MobileWorkbenchLocation, "search">,
-): MobileWorkbenchLayout | null {
-  const layout = new URLSearchParams(location.search).get("layout");
-  return layout === "wide" || layout === "narrow" ? layout : null;
-}
-
-export function mobileWorkbenchLayoutUrl(
-  location: Pick<MobileWorkbenchLocation, "pathname" | "search" | "hash">,
-  layout: MobileWorkbenchLayout,
-): string {
-  const url = new URL(
-    `${location.pathname}${location.search}${location.hash}`,
-    "http://workbench.local",
-  );
-  url.searchParams.set("view", "mobile");
-  url.searchParams.set("layout", layout);
-  url.searchParams.delete("desktop");
-  return `${url.pathname}${url.search}${url.hash}`;
+export function hasLegacyMobileLayout(params: URLSearchParams): boolean {
+  const layout = params.get("layout");
+  return layout === "wide" || layout === "narrow";
 }
 
 export function isMobileWorkbenchLocation({
@@ -41,8 +23,7 @@ export function isMobileWorkbenchLocation({
   if (
     params.get("view") === "mobile" ||
     params.get("mobile") === "1" ||
-    params.get("layout") === "wide" ||
-    params.get("layout") === "narrow"
+    hasLegacyMobileLayout(params)
   ) {
     return true;
   }

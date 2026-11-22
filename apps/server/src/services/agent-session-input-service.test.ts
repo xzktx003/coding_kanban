@@ -4,6 +4,7 @@ import test from "node:test";
 import type { AgentSessionRecord } from "@agent-orchestrator/shared";
 
 import { AgentSessionInputService } from "./agent-session-input-service.js";
+import { TerminalInputNotWrittenError } from "./terminal-input-not-written.js";
 
 function makeSession(
   overrides: Partial<AgentSessionRecord> = {},
@@ -21,6 +22,33 @@ function makeSession(
     ...overrides,
   };
 }
+
+test("touch rejects observing, offline, and exited tmux sessions before writing", async () => {
+  let session = makeSession();
+  const neverWrite = () => {
+    assert.fail("touch input reached a runtime that cannot be controlled");
+  };
+  const service = new AgentSessionInputService({
+    registry: { get: () => session },
+    tmuxAdapter: { writeInput: neverWrite },
+    localTmuxInputRouter: { write: neverWrite },
+    sshRuntimeManager: { writeInput: neverWrite },
+    ptyRuntimeManager: { has: () => true, write: neverWrite },
+    processRuntimeManager: { writeInput: neverWrite },
+  });
+  const pointer = { input: "\x1b[<0;4;3M\x1b[<0;4;3m", cols: 40, rows: 24 };
+  for (const overrides of [
+    { controlMode: "observe" },
+    { connectionState: "offline" },
+    { interactionState: "exited" },
+  ] as const) {
+    session = makeSession(overrides);
+    await assert.rejects(
+      service.writePointer(session.id, pointer),
+      TerminalInputNotWrittenError,
+    );
+  }
+});
 
 test("routes Feishu-compatible prompt bytes through the existing local tmux input queue", async () => {
   const session = makeSession();

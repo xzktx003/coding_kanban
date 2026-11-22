@@ -33,6 +33,7 @@ import {
   sanitizeReplayForTerminal,
   type TerminalProtocolResponseKind,
 } from "./terminal-control-filter.js";
+import { TerminalInputNotWrittenError } from "./terminal-input-not-written.js";
 import { normalizeTmuxSessionName } from "./tmux-display-name.js";
 import {
   releaseTerminalConnection as widestRemainingTerminalSize,
@@ -127,6 +128,7 @@ function buildTerminalProtocolFallback(
 }
 
 export interface PtyRuntimeWriteOptions {
+  expectedTerminalSize?: TerminalGridSize;
   terminalProtocolResponse?: boolean;
 }
 
@@ -688,7 +690,21 @@ export class PtyRuntimeManager {
         const handle = this.handles.get(agentSessionId);
 
         if (!handle) {
-          throw new Error(`没有找到 PTY 运行时: ${agentSessionId}`);
+          throw new TerminalInputNotWrittenError(
+            `没有找到 PTY 运行时: ${agentSessionId}`,
+          );
+        }
+
+        const expected = options.expectedTerminalSize;
+        if (
+          expected &&
+          (handle.ptyProcess.cols !== expected.cols ||
+            handle.ptyProcess.rows !== expected.rows)
+        ) {
+          this.resize(agentSessionId, expected.cols, expected.rows);
+          throw new TerminalInputNotWrittenError(
+            "终端已重新适配手机，画面更新后请再次触控",
+          );
         }
 
         if (!isTerminalControlPayload(data)) {

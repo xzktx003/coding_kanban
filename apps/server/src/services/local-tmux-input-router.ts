@@ -6,6 +6,7 @@ import type {
 import type { AgentSessionRegistry } from "./agent-session-registry.js";
 import type { LocalTmuxAdapter } from "./local-tmux-adapter.js";
 import type { TmuxClientPromptBinding } from "./local-tmux-adapter.js";
+import { TerminalInputNotWrittenError } from "./terminal-input-not-written.js";
 import {
   isTerminalMouseMotionPayload,
   isTerminalProtocolResponsePayload,
@@ -32,6 +33,7 @@ interface LocalTmuxInputRouterDependencies {
 
 interface LocalTmuxInputOptions {
   forcePty?: boolean;
+  expectedTerminalSize?: PtyRuntimeWriteOptions["expectedTerminalSize"];
 }
 
 function isTmuxPrefixInput(input: string): boolean {
@@ -195,6 +197,18 @@ export class LocalTmuxInputRouter {
       }
     }
 
+    if (options.expectedTerminalSize) {
+      if (!ptyReady) {
+        throw new TerminalInputNotWrittenError(
+          "tmux 终端正在连接，请稍后再次触控",
+        );
+      }
+      await ptyRuntimeManager.write(agentSession.id, input.input, {
+        expectedTerminalSize: options.expectedTerminalSize,
+      });
+      return registry.get(agentSession.id);
+    }
+
     // A tmux client may consume paste delimiters. Keep the full paste on the
     // pane adapter even if attachment becomes ready between input frames.
     if (
@@ -213,8 +227,7 @@ export class LocalTmuxInputRouter {
     // waiting. Prefix/prompt control still waits for the attached client,
     // because send-keys would deliver those bytes to the pane application.
     if (ptyAvailable && !ptyReady && !requiresAttachedClient) {
-      await ptyRuntimeManager.write(agentSession.id, input.input);
-      return registry.get(agentSession.id);
+      return this.writeThroughAdapter(agentSession, input);
     }
 
     const prefixCommandInput = input.input.slice(0, 1);
@@ -281,8 +294,8 @@ export class LocalTmuxInputRouter {
   ): Promise<AgentSessionRecord> {
     const { ptyRuntimeManager, registry } = this.dependencies;
     const ptyAvailable = ptyRuntimeManager.has(agentSession.id);
-    // Only protocol replies await attach. Ordinary input uses the pane adapter
-    // during startup, so a slow probe cannot stall the user's input queue.
+    // Protocol replies bypass the input queue and wait for the attached client.
+    // Ordinary text can already reach the active pane through the adapter.
     const ptyReady =
       ptyAvailable &&
       ((await ptyRuntimeManager.waitForTmuxClientReady?.(agentSession.id)) ??

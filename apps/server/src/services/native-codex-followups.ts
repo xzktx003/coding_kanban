@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  CODEX_STATE_READ_TIMEOUT_MS,
   composeContextText,
   type FollowupAction,
   type FollowupAcceptance,
@@ -41,6 +42,8 @@ interface Receipt {
 }
 const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const readUnavailable = (message: string) =>
+  Object.assign(new Error(message), { upstreamStatus: 503 });
 function conflict(message: string): never {
   throw Object.assign(new Error(message), { statusCode: 409 });
 }
@@ -78,6 +81,10 @@ const BUDGET = 8 * 1024 * 1024;
  * in-memory UUID set while preserving idempotency across gateway restarts.
  */
 export class NativeCodexFollowups {
+  private readonly reads = new Map<
+    string,
+    { tail: Promise<unknown> | undefined; result: Promise<FollowupThread> }
+  >();
   private serial = new Map<string, Promise<unknown>>();
   private memory = new Map<string, Receipt>();
   private reviewTargets = new Map<
@@ -138,28 +145,31 @@ export class NativeCodexFollowups {
         )
       )
         throw error;
-      // This path belongs only to an explicit user submission, never a history
-      // read or a background warm-up. Loading can wake persistent native work.
-      const [queue, goal, metadata] = await Promise.all([
-        this.native(threadId),
-        this.runtime.call("thread/goal/get", { threadId }),
-        this.runtime.call("thread/read", { threadId, includeTurns: false }),
-      ]);
-      if (
-        queue.length ||
-        goal?.goal?.status === "active" ||
-        metadata?.thread?.status?.type === "active"
-      )
-        conflict(
-          "冷会话仍有原生队列或活动 Goal，请先显式确认继续范围；消息未提交",
-        );
-      await this.call("thread/resume", { threadId }, context);
+      await this.loadThreadForSubmit(threadId, context);
       return this.call(
         "thread/settings/update",
         { ...parameters, threadId },
         context,
       );
     }
+  }
+  private async loadThreadForSubmit(
+    threadId: string,
+    context?: { scope: string; namespace: string },
+  ) {
+    // Only an explicit submission may load a thread. Loading can wake native work.
+    const [queue, goal, metadata] = await Promise.all([
+      this.native(threadId),
+      this.runtime.call("thread/goal/get", { threadId }),
+      this.runtime.call("thread/read", { threadId, includeTurns: false }),
+    ]);
+    if (
+      queue.length ||
+      goal?.goal?.status === "active" ||
+      metadata?.thread?.status?.type === "active"
+    )
+      conflict("冷会话仍有原生队列或活动 Goal，请先显式确认继续范围；消息未提交");
+    await this.call("thread/resume", { threadId }, context);
   }
   private directory(threadId: string) {
     return this.legacyFile
@@ -328,16 +338,20 @@ export class NativeCodexFollowups {
       }
     return result;
   }
-  private async native(id: string) {
+  private async native(
+    id: string,
+    read?: { expectedScope?: string; signal?: AbortSignal },
+  ) {
     let cursor: string | null = null;
     const seen = new Set<string>();
     const rows: any[] = [];
     do {
+      read?.signal?.throwIfAborted();
       const page = await this.runtime.call("thread/queue/list", {
         threadId: id,
         limit: 50,
         cursor,
-      });
+      }, read);
       if (!Array.isArray(page?.data)) throw new Error("官方队列返回无效状态");
       rows.push(...page.data);
       if (Buffer.byteLength(JSON.stringify(rows)) > BUDGET)
@@ -378,23 +392,31 @@ export class NativeCodexFollowups {
       fingerprint: digest(value),
     };
   }
-  private async snapshot(id: string): Promise<FollowupThread> {
+  private async snapshot(id: string, signal?: AbortSignal): Promise<FollowupThread> {
+    signal?.throwIfAborted();
     let context: { scope: string; namespace: string } | undefined;
     try {
-      context = await this.runtime.context?.();
+      context = await this.runtime.context?.(signal);
     } catch (error) {
       // A missing context route cannot prove which account owns the queue.
       // Keep the read unavailable instead of presenting a rejected send.
       if (Number((error as { statusCode?: unknown }).statusCode) === 404)
-        throw Object.assign(new Error("官方队列状态暂不可用；原队列状态未知，已保留当前显示"), {
-          upstreamStatus: 503,
-        });
+        throw readUnavailable("官方队列读取缺少当前运行范围");
       throw error;
     }
-    const native = await this.native(id),
-      items = native.map((row) => this.project(id, row));
+    if (this.runtime.context && (!context?.scope || !context.namespace))
+      throw readUnavailable("官方队列读取缺少当前运行范围");
+    const native = await this.native(id, { expectedScope: context?.scope, signal });
+    if (context) {
+      const current = await this.runtime.context?.(signal);
+      if (current?.scope !== context.scope || current.namespace !== context.namespace)
+        throw readUnavailable("读取期间的官方队列运行范围已变化");
+    }
+    signal?.throwIfAborted();
+    const items = native.map((row) => this.project(id, row));
     const ids = new Set(items.map((item) => item.nativeClientUserMessageId));
     for (const receipt of await this.pending(id)) {
+      signal?.throwIfAborted();
       if (receipt.namespace !== context?.namespace) continue;
       if (ids.has(receipt.id)) {
         receipt.status = "accepted";
@@ -425,11 +447,19 @@ export class NativeCodexFollowups {
           });
         continue;
       }
+      // Older gateways journaled this exact native rejection as uncertain.
+      // The content stays available for an explicit retry with its own receipt.
+      const rejectedBeforeSubmission =
+        content.mode === "queue" &&
+        !receipt.nativeId &&
+        !receipt.turnId &&
+        !receipt.retryOperationId &&
+        receipt.error === `thread not found: ${id}`;
       items.push({
         ...content,
         authority: "native",
         fingerprint: receipt.fingerprint,
-        status: receipt.status === "failed" ? "failed" : "uncertain",
+        status: receipt.status === "failed" || rejectedBeforeSubmission ? "failed" : "uncertain",
         createdAt: receipt.createdAt,
         error: receipt.error ?? "送达结果待核对，不能自动重发",
       });
@@ -574,7 +604,29 @@ export class NativeCodexFollowups {
     };
   }
   get(id: string) {
-    return this.run(id, () => this.snapshot(id));
+    // Reads can share the same serial boundary. A queued mutation changes the tail.
+    const existing = this.reads.get(id);
+    if (existing && existing.tail === this.serial.get(id)) return existing.result;
+
+    const controller = new AbortController();
+    let timer!: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const error = readUnavailable("官方队列读取超时");
+        controller.abort(error);
+        reject(error);
+      }, CODEX_STATE_READ_TIMEOUT_MS);
+      timer.unref();
+    });
+    const work = this.run(id, () => this.snapshot(id, controller.signal));
+    const result = Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+    const read = { tail: this.serial.get(id), result };
+    this.reads.set(id, read);
+    const finish = () => {
+      if (this.reads.get(id) === read) this.reads.delete(id);
+    };
+    void work.then(finish, finish);
+    return result;
   }
   inspect(id: string) {
     return this.get(id);
@@ -758,15 +810,25 @@ export class NativeCodexFollowups {
           ),
         );
         await this.applySettings(input.threadId, parameters, context);
-        const result = await this.call(
-          "thread/queue/add",
-          {
+        const add = () =>
+          this.call("thread/queue/add", {
             threadId: input.threadId,
             clientUserMessageId: input.id,
             input: nativeInput,
-          },
-          context,
-        );
+          }, context);
+        let result;
+        try {
+          result = await add();
+        } catch (error) {
+          if (
+            !(error instanceof FollowupRejected) ||
+            error.message !== `thread not found: ${input.threadId}`
+          )
+            throw error;
+          await this.loadThreadForSubmit(input.threadId, context);
+          await this.call("thread/settings/update", { ...parameters, threadId: input.threadId }, context);
+          result = await add();
+        }
         if (
           typeof result?.queuedSubmission?.id !== "string" ||
           result.queuedSubmission.clientUserMessageId !== input.id
@@ -1500,6 +1562,12 @@ export class NativeCodexFollowups {
     const id = event?.params?.threadId;
     if (typeof id !== "string") return;
     if (
+      event.method === "thread/queue/changed" ||
+      event.method === "thread/archived" ||
+      event.method === "thread/unarchived"
+    )
+      this.reads.delete(id);
+    if (
       event.method === "item/completed" &&
       event.params.item?.type === "userMessage"
     ) {
@@ -1576,6 +1644,7 @@ export class NativeCodexFollowups {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         }
       if (before?.paused && before.namespace === context?.namespace) {
+        this.reads.delete(id);
         this.snapshots.set(id, { ...before, paused: null, fingerprint: "" });
         await this.get(id);
       }
@@ -1590,6 +1659,7 @@ export class NativeCodexFollowups {
           paused: null,
         },
         context = await this.runtime.context?.();
+      this.reads.delete(id);
       this.snapshots.set(id, {
         ...before,
         ...(context ? { namespace: context.namespace } : {}),

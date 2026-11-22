@@ -37,8 +37,8 @@ import {
 } from "./components/FilterBar";
 import { HiddenSessionsDrawer } from "./components/HiddenSessionsDrawer";
 import type { NewSessionHost, SelectedHost } from "./components/HostDropdown";
-import { MobileWorkbenchPage } from "./components/MobileWorkbenchPage";
 import { NarrowMobileWorkbenchPage } from "./components/NarrowMobileWorkbenchPage";
+import { WorkbenchModeSwitch } from "./components/WorkbenchModeSwitch";
 import { NewSessionDialog } from "./components/NewSessionDialog";
 import { QuickTmuxConnect } from "./components/QuickTmuxConnect";
 import { SidePanelView } from "./components/SidePanelView";
@@ -162,13 +162,7 @@ import {
   shouldEnableMobileTerminalTouchMode,
   shouldUsePhoneTerminal,
 } from "./lib/mobile-terminal-mode";
-import {
-  isMobileWorkbenchLocation,
-  mobileWorkbenchLayoutUrl,
-  readMobileWorkbenchLayout,
-  type MobileWorkbenchLayout,
-} from "./lib/mobile-workbench-route";
-import { readWorkbenchMode } from "./lib/workbench-mode";
+import type { WorkbenchMode } from "./lib/workbench-mode";
 import {
   MAX_CACHED_VSCODE_IFRAMES,
   loadVsCodeIframeCacheMode,
@@ -182,38 +176,9 @@ import {
 } from "./lib/vscode-cache";
 import { copyTextToClipboard } from "./lib/clipboard";
 import "./app.css";
+import "./components/mobile-terminal-workspace.css";
 
 type SidePanelTool = "files" | "vscode" | "changes" | "transcript";
-
-function MobileLayoutChooser({
-  showBrand,
-  onChoose,
-}: {
-  showBrand: boolean;
-  onChoose: (layout: MobileWorkbenchLayout) => void;
-}) {
-  return (
-    <main className="mobile-layout-chooser">
-      <div className="mobile-layout-chooser-card">
-        {showBrand && (
-          <div className="mobile-layout-chooser-brand">Coding Kanban</div>
-        )}
-        <h1>选择手机看板界面</h1>
-        <p>宽屏保留最新的手机工作台，窄屏保留原来的手机终端操作。</p>
-        <div className="mobile-layout-chooser-actions">
-          <button type="button" onClick={() => onChoose("wide")}>
-            <strong>宽屏界面</strong>
-            <span>使用最新手机看板与全屏终端布局</span>
-          </button>
-          <button type="button" onClick={() => onChoose("narrow")}>
-            <strong>窄屏界面</strong>
-            <span>使用原来的手机终端、输入框和快捷键</span>
-          </button>
-        </div>
-      </div>
-    </main>
-  );
-}
 
 const FILE_BROWSER_UI_STORAGE_KEY = "file-browser-ui-state";
 const SIDE_PANEL_SESSION_STORAGE_KEY = "side-panel-session-state";
@@ -364,7 +329,13 @@ export default function App({
   active = true,
   embedded = false,
   navigation,
-}: { active?: boolean; embedded?: boolean; navigation?: ReactNode } = {}) {
+  onWorkbenchModeChange,
+}: {
+  active?: boolean;
+  embedded?: boolean;
+  navigation?: ReactNode;
+  onWorkbenchModeChange?: (mode: WorkbenchMode) => void;
+} = {}) {
   const initialFocusViewState = useMemo(() => loadFocusViewState(), []);
   const initialSidePanelSessionStates = useMemo(
     () => loadSidePanelSessionStates(),
@@ -483,7 +454,6 @@ export default function App({
     height: window.innerHeight,
     width: window.innerWidth,
   }));
-  const [workbenchMode, setWorkbenchMode] = useState(readWorkbenchMode);
   const mainLayoutRef = useRef<HTMLDivElement | null>(null);
   const fileBrowserShellRef = useRef<HTMLDivElement | null>(null);
   const fileBrowserWidthSchedulerRef =
@@ -856,20 +826,14 @@ export default function App({
         height: window.innerHeight,
         width: window.innerWidth,
       });
-      setWorkbenchMode(readWorkbenchMode());
     };
     window.addEventListener("resize", refreshPhoneTerminal);
     window.addEventListener("popstate", refreshPhoneTerminal);
-    window.addEventListener("workbench-mode-changed", refreshPhoneTerminal);
     return () => {
       pointerMedia?.removeEventListener("change", refresh);
       window.removeEventListener("orientationchange", refresh);
       window.removeEventListener("resize", refreshPhoneTerminal);
       window.removeEventListener("popstate", refreshPhoneTerminal);
-      window.removeEventListener(
-        "workbench-mode-changed",
-        refreshPhoneTerminal,
-      );
     };
   }, []);
 
@@ -1093,10 +1057,8 @@ export default function App({
     location: window.location,
     viewportHeight: phoneViewport.height,
     viewportWidth: phoneViewport.width,
-    workbenchMode,
+    workbenchMode: "terminal",
   });
-  const mobileRoute = isMobileWorkbenchLocation(window.location);
-  const mobileLayout = readMobileWorkbenchLayout(window.location);
   const mobileActiveSessionId = phoneTerminal
     ? (visibleSessions.find(
         (session) =>
@@ -1109,7 +1071,7 @@ export default function App({
   useEffect(() => {
     const viewedSessionId =
       mobileActiveSessionId ?? (viewMode === "focus" ? focusedId : null);
-    if (!viewedSessionId) {
+    if (!active || !viewedSessionId) {
       return;
     }
 
@@ -1121,6 +1083,7 @@ export default function App({
     }
   }, [
     acknowledgeFocusedSession,
+    active,
     focusedId,
     mobileActiveSessionId,
     snapshot,
@@ -1319,89 +1282,68 @@ export default function App({
     }
   }, []);
 
-  const handleCreateSessionGroup = useCallback(
-    (sessionId?: string) => {
-      const requestedName = window.prompt("输入新分组名称");
-      if (requestedName === null) return;
-
+  const saveSessionGroupName = useCallback(
+    (requestedName: string, groupId?: string, sessionId?: string) => {
       const name = requestedName.trim();
-      if (!name) {
-        window.alert("分组名称不能为空");
-        return;
-      }
+      if (!name) return "分组名称不能为空";
+      if (name.length > 256 || /[\x00-\x1f]/u.test(name)) return "分组名称过长或包含控制字符";
+      const { groups } = sessionGroupsSyncRef.current?.getState() ?? sessionGroups;
       if (
-        sessionGroups.groups.some(
-          (group) =>
-            group.name.localeCompare(name, undefined, {
-              sensitivity: "accent",
-            }) === 0,
+        groups.some((group) =>
+          group.id !== groupId &&
+          group.name.localeCompare(name, undefined, { sensitivity: "accent" }) === 0,
         )
       ) {
-        window.alert("分组名称已存在");
-        return;
+        return "分组名称已存在";
       }
 
+      if (groupId) {
+        if (!groups.some((group) => group.id === groupId))
+          return "这个分组已删除";
+        dispatchSessionGroup({ type: "rename", groupId, name });
+        return;
+      }
       const randomId =
         globalThis.crypto?.randomUUID?.() ??
         `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const groupId = `group-${randomId}`;
       const session = sessionId
         ? rawSessionsRef.current.find((item) => item.id === sessionId)
         : undefined;
       dispatchSessionGroup({
         type: "add",
-        group: { id: groupId, name },
+        group: { id: `group-${randomId}`, name },
         ...(session ? { sessionKeys: getSessionGroupKeys(session) } : {}),
       });
     },
-    [sessionGroups.groups, dispatchSessionGroup],
+    [sessionGroups, dispatchSessionGroup],
   );
 
-  const handleRenameSessionGroup = useCallback(
-    (groupId: string) => {
-      const group = sessionGroups.groups.find((item) => item.id === groupId);
-      if (!group) return;
+  const handleCreateSessionGroup = (sessionId?: string) => {
+    const name = window.prompt("输入新分组名称");
+    if (name === null) return;
+    const error = saveSessionGroupName(name, undefined, sessionId);
+    if (error) window.alert(error);
+  };
 
-      const requestedName = window.prompt("输入新的分组名称", group.name);
-      if (requestedName === null) return;
+  const handleRenameSessionGroup = (groupId: string) => {
+    const group = sessionGroups.groups.find((item) => item.id === groupId);
+    if (!group) return;
+    const name = window.prompt("输入新的分组名称", group.name);
+    if (name === null) return;
+    const error = saveSessionGroupName(name, groupId);
+    if (error) window.alert(error);
+  };
 
-      const name = requestedName.trim();
-      if (!name) {
-        window.alert("分组名称不能为空");
-        return;
-      }
-      if (
-        sessionGroups.groups.some(
-          (item) =>
-            item.id !== groupId &&
-            item.name.localeCompare(name, undefined, {
-              sensitivity: "accent",
-            }) === 0,
-        )
-      ) {
-        window.alert("分组名称已存在");
-        return;
-      }
-
-      dispatchSessionGroup({ type: "rename", groupId, name });
-    },
-    [sessionGroups.groups, dispatchSessionGroup],
+  const removeSessionGroup = useCallback(
+    (groupId: string) => dispatchSessionGroup({ type: "remove", groupId }),
+    [dispatchSessionGroup],
   );
 
-  const handleDeleteSessionGroup = useCallback(
-    (groupId: string) => {
-      const group = sessionGroups.groups.find((item) => item.id === groupId);
-      if (!group) return;
-      if (
-        !window.confirm(`删除分组“${group.name}”？其中的卡片将回到未分组。`)
-      ) {
-        return;
-      }
-
-      dispatchSessionGroup({ type: "remove", groupId });
-    },
-    [sessionGroups.groups, dispatchSessionGroup],
-  );
+  const handleDeleteSessionGroup = (groupId: string) => {
+    const group = sessionGroups.groups.find((item) => item.id === groupId);
+    if (group && window.confirm(`删除分组“${group.name}”？其中的卡片将回到未分组。`))
+      removeSessionGroup(groupId);
+  };
 
   const handleMoveSessionToGroup = useCallback(
     (sessionId: string, groupId: string | null) => {
@@ -1859,84 +1801,41 @@ export default function App({
     handleFocusSession(lastFocusedId);
   }, [lastFocusedId]);
 
-  if (phoneTerminal && mobileLayout === null) {
-    const chooseMobileLayout = (layout: MobileWorkbenchLayout) => {
-      history.replaceState(
-        null,
-        "",
-        mobileWorkbenchLayoutUrl(window.location, layout),
-      );
-      window.dispatchEvent(new PopStateEvent("popstate"));
-    };
-    return (
-      <MobileLayoutChooser
-        showBrand={!embedded}
-        onChoose={chooseMobileLayout}
-      />
-    );
-  }
-
-  if (mobileRoute && mobileLayout === "narrow") {
-    return (
-      <>
-        {sessionGroupsSyncError && (
-          <div className="session-group-sync-error" role="status">
-            {sessionGroupsSyncError}
-          </div>
-        )}
-        <NarrowMobileWorkbenchPage
-          showBrand={!embedded}
-          activeSessionId={mobileActiveSessionId}
-          isLoading={isLoading}
-          sessions={sessions}
-          sessionGroups={sessionGroups}
-          terminalFontSize={terminalFontSize}
-          useLightweightTerminalPreview={useLightweightTerminalPreview}
-          agentCompletionNotificationsEnabled={
-            agentCompletionNotificationsEnabled
-          }
-          agentCompletionNotificationPermission={
-            agentCompletionNotificationPermission
-          }
-          onSwitchSession={handleMobileSwitchSession}
-          onTerminalFontSizeChange={handleTerminalFontSizeChange}
-          onToggleAgentCompletionNotifications={
-            handleToggleAgentCompletionNotifications
-          }
-        />
-      </>
-    );
-  }
-
   if (phoneTerminal) {
     return (
-      <>
-        {sessionGroupsSyncError && (
-          <div className="session-group-sync-error" role="status">
-            {sessionGroupsSyncError}
-          </div>
-        )}
-        <MobileWorkbenchPage
-          showBrand={!embedded}
-          activeSessionId={mobileActiveSessionId}
-          isLoading={isLoading}
-          sessions={sessions}
-          sessionGroups={sessionGroups}
-          terminalFontSize={terminalFontSize}
-          useLightweightTerminalPreview={useLightweightTerminalPreview}
-          agentCompletionNotificationsEnabled={
-            agentCompletionNotificationsEnabled
-          }
-          agentCompletionNotificationPermission={
-            agentCompletionNotificationPermission
-          }
-          onSwitchSession={handleMobileSwitchSession}
-          onTerminalFontSizeChange={handleTerminalFontSizeChange}
-          onToggleAgentCompletionNotifications={
-            handleToggleAgentCompletionNotifications
-          }
-        />
-      </>
+      <NarrowMobileWorkbenchPage
+        active={active}
+        modeNavigation={
+          onWorkbenchModeChange && (
+            <WorkbenchModeSwitch mode="terminal" onChange={onWorkbenchModeChange} />
+          )
+        }
+        showBrand={!embedded}
+        activeSessionId={mobileActiveSessionId}
+        isLoading={isLoading}
+        sessions={sessions}
+        sessionGroups={sessionGroups}
+        sessionGroupsSyncError={sessionGroupsSyncError}
+        sessionGroupActions={{
+          saveName: saveSessionGroupName,
+          remove: removeSessionGroup,
+          move: handleMoveSessionToGroup,
+          toggle: (groupId) => handleToggleSessionGroup(groupId, "mobile-terminal"),
+        }}
+        terminalFontSize={terminalFontSize}
+        useLightweightTerminalPreview={useLightweightTerminalPreview}
+        agentCompletionNotificationsEnabled={
+          agentCompletionNotificationsEnabled
+        }
+        agentCompletionNotificationPermission={
+          agentCompletionNotificationPermission
+        }
+        onSwitchSession={handleMobileSwitchSession}
+        onTerminalFontSizeChange={handleTerminalFontSizeChange}
+        onToggleAgentCompletionNotifications={
+          handleToggleAgentCompletionNotifications
+        }
+      />
     );
   }
 

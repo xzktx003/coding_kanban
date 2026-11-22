@@ -9,6 +9,7 @@ import type {
 import { AgentSessionRegistry } from "./agent-session-registry.js";
 import { buildSshArgs, formatSshDestination } from "./ssh-command.js";
 import { normalizeStdinPayload } from "./stdin-payload.js";
+import { TerminalInputNotWrittenError } from "./terminal-input-not-written.js";
 
 const UNSAFE_SHELL_PATTERN = /[\x00-\x1f\x7f`$\\!"\\]/;
 
@@ -123,7 +124,7 @@ export class SshRuntimeManager {
     const childProcess = this.processes.get(agentSessionId);
 
     if (!childProcess) {
-      throw new Error(
+      throw new TerminalInputNotWrittenError(
         `No SSH runtime found for agent session: ${agentSessionId}`,
       );
     }

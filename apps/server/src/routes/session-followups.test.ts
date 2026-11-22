@@ -118,6 +118,65 @@ test("a native queue 404 is not treated as a missing legacy route", async () => 
   }
 });
 
+test("only the exact native archive response for the requested queue is classified as archived", async () => {
+  const app = Fastify();
+  const calls: string[] = [];
+  registerSessionFollowupRoutes(app, {
+    origin: () => "http://fixture.invalid",
+    autoStart: false,
+    fetch: async (input) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(path);
+      if (path.endsWith("/operation-context")) return Response.json({ scope: "scope", namespace: "ns" });
+      assert.ok(path.endsWith("/thread/queue/list"));
+      return Response.json({
+        error: "session archived-thread is archived. Run `codex unarchive archived-thread` to unarchive it first.",
+      }, { status: 500 });
+    },
+  });
+  try {
+    const archived = await app.inject({ url: "/api/session/followups?threadId=archived-thread" });
+    const other = await app.inject({ url: "/api/session/followups?threadId=other-thread" });
+    assert.equal(archived.statusCode, 409);
+    assert.equal(archived.json().code, "FOLLOWUP_THREAD_ARCHIVED");
+    assert.equal(archived.json().items, undefined);
+    assert.equal(other.json().code, "FOLLOWUP_READ_UNAVAILABLE");
+    assert.equal(other.json().items, undefined);
+    assert.ok(!calls.some((path) => /resume|\/unarchive|\/add/.test(path)));
+  } finally {
+    await app.close();
+  }
+});
+
+test("official queue pages cannot publish a snapshot after the runtime scope changes", async () => {
+  const app = Fastify();
+  let scope = "before";
+  let reads = 0;
+  registerSessionFollowupRoutes(app, {
+    origin: () => "http://fixture.invalid",
+    autoStart: false,
+    fetch: async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/operation-context")) return Response.json({ scope, namespace: "ns" });
+      assert.ok(path.endsWith("/thread/queue/list"));
+      if (++reads === 1) scope = "after";
+      return Response.json({ data: [], nextCursor: null });
+    },
+  });
+  try {
+    const request = { url: "/api/session/followups?threadId=thread" };
+    const changed = await app.inject(request);
+    assert.equal(changed.statusCode, 409);
+    assert.equal(changed.json().code, "FOLLOWUP_READ_UNAVAILABLE");
+    assert.equal(changed.json().items, undefined);
+    const current = await app.inject(request);
+    assert.equal(current.statusCode, 200);
+    assert.deepEqual(current.json().items, []);
+  } finally {
+    await app.close();
+  }
+});
+
 test("followup read failures stay explicit and never become an empty queue", async () => {
   for (const scenario of [
     {
@@ -702,3 +761,55 @@ test("accepted steer display HTTP reads are scoped, paginated and never submit a
     assert.deepEqual(writes, ["turn/steer"]);
   } finally { await app.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+for (const rejectedMethod of ["thread/settings/update", "thread/queue/add"]) {
+  test(`a cold history send recovers the exact thread after a 500 from ${rejectedMethod}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), "followup-cold-history-"));
+    const app = Fastify();
+    const calls: string[] = [];
+    let loaded = false;
+    const json = (value: unknown, status = 200) => Response.json(value, { status });
+    registerSessionFollowupRoutes(app, {
+      file: join(root, "legacy.json"),
+      origin: () => "http://fixture.invalid",
+      autoStart: false,
+      fetch: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        const params = init?.body ? JSON.parse(String(init.body)) : {};
+        if (path.endsWith("/operation-context")) return json({ scope: "scope", namespace: "ns" });
+        if (path.endsWith("/thread/read")) return json({ thread: { id: "thread", status: { type: "notLoaded" } } });
+        if (path.endsWith("/queue/list")) return json({ data: [], nextCursor: null });
+        if (path.endsWith("/goal/get")) return json({ goal: null });
+        if (path.endsWith("/guarded-queue-load")) {
+          assert.deepEqual(params, { expectedScope: "scope", threadId: "thread" });
+          calls.push("load");
+          loaded = true;
+          return json({});
+        }
+        if (path.endsWith("/guarded-queue")) {
+          assert.equal(params.expectedScope, "scope");
+          calls.push(params.method);
+          if (!loaded && params.method === rejectedMethod) return json({ error: "thread not found: thread" }, 500);
+          if (params.method === "thread/settings/update") return json({});
+          assert.equal(params.method, "thread/queue/add");
+          return json({ queuedSubmission: { id: "native-id", clientUserMessageId: body.id } });
+        }
+        throw new Error(`Unexpected fixture request ${path}`);
+      },
+    });
+    try {
+      const response = await app.inject({
+        method: "POST", url: "/api/session/followups/submit",
+        payload: { ...body, expectedScope: "scope" },
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      assert.equal(response.json().items[0].nativeQueuedSubmissionId, "native-id", response.body);
+      const beforeLoad = rejectedMethod === "thread/settings/update"
+        ? ["thread/settings/update"] : ["thread/settings/update", "thread/queue/add"];
+      assert.deepEqual(calls, [...beforeLoad, "load", "thread/settings/update", "thread/queue/add"]);
+    } finally {
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}

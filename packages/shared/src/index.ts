@@ -359,6 +359,11 @@ export interface StdinAgentSessionInput {
   input: string;
 }
 
+export interface TerminalPointerInput extends StdinAgentSessionInput {
+  cols: number;
+  rows: number;
+}
+
 export interface LaunchLocalAgentInput {
   workspaceId: string;
   displayName: string;

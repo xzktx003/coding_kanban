@@ -35,7 +35,9 @@ test("mobile terminal falls back to the same HTTPS origin when WSS never opens",
 
     const streamResponse = page.waitForResponse(
       (response) =>
-        response.url().endsWith("/api/terminal-stream") &&
+        new URL(response.url()).pathname === "/api/terminal-stream" &&
+        new URL(response.url()).origin === new URL(page.url()).origin &&
+        new URL(response.url()).protocol === "https:" &&
         response.status() === 200,
       { timeout: 10_000 },
     );

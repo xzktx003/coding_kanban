@@ -136,7 +136,10 @@ test("remote reconnect still attaches when tmux lacks terminal-features", async 
   }
 });
 
-async function buildRouteApp(events: string[]) {
+async function buildRouteApp(
+  events: string[],
+  inputService?: Parameters<typeof registerAgentSessionRoutes>[1]["inputService"],
+) {
   const app = Fastify();
   const registry = new AgentSessionRegistry();
   let releaseCleanup: (() => void) | undefined;
@@ -150,6 +153,7 @@ async function buildRouteApp(events: string[]) {
 
   await registerAgentSessionRoutes(app, {
     registry,
+    inputService,
     processRuntimeManager: {} as never,
     tmuxAdapter: {
       clearInputState: (agentSessionId: string) => {
@@ -322,6 +326,47 @@ test("PATCH API rejects marking a running session unread", async () => {
     });
     assert.equal(response.statusCode, 409);
     assert.equal(registry.get(session.id).hasUnreadCompletion, undefined);
+  } finally {
+    await app.close();
+  }
+});
+
+
+test("stdin marks only failures known to precede the terminal write", async () => {
+  const missing = await buildRouteApp([]);
+  const unknown = await buildRouteApp([], {
+    write: async () => { throw new Error("write receipt lost"); },
+    writePointer: async () => { throw new Error("pointer receipt lost"); },
+  });
+  const request = {
+    method: "POST" as const,
+    url: "/api/agent-sessions/missing/stdin",
+    payload: { input: "\r" },
+  };
+  try {
+    const rejected = await missing.app.inject(request);
+    assert.equal(rejected.statusCode, 409);
+    assert.equal(rejected.headers["x-terminal-input-rejected"], "1");
+    const uncertain = await unknown.app.inject(request);
+    assert.equal(uncertain.statusCode, 409);
+    assert.equal(uncertain.headers["x-terminal-input-rejected"], undefined);
+  } finally {
+    await Promise.all([missing.app.close(), unknown.app.close()]);
+  }
+});
+
+test("the guarded pointer endpoint rejects incomplete gestures before routing", async () => {
+  const { app, registry } = await buildRouteApp([]);
+  const session = registerLocalTmuxSession(registry);
+  try {
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/agent-sessions/${session.id}/pointer`,
+      payload: { input: "\x1b[<0;1;1M", cols: 40, rows: 20 },
+    });
+    assert.equal(response.statusCode, 409);
+    assert.equal(response.headers["x-terminal-input-rejected"], "1");
+    assert.match(response.json().error, /触控坐标或终端尺寸无效/);
   } finally {
     await app.close();
   }

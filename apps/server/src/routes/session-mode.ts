@@ -1,5 +1,5 @@
 import { createSessionRuntimeProtocol } from "../services/session-runtime-protocol.js";
-import { projectCodexChatValue, projectAuxiliaryChatEnvelope } from "@agent-orchestrator/shared";
+import { CODEX_STATE_READ_TIMEOUT_MS, projectCodexChatValue, projectAuxiliaryChatEnvelope } from "@agent-orchestrator/shared";
 import { registerSessionItemDetail } from "./session-item-detail.js";
 import { registerSessionFollowupRoutes } from "./session-followups.js";
 import { registerSessionSubagentRoutes } from "./session-subagents.js";
@@ -118,6 +118,7 @@ function projectionErrorFrame(reason: string): string {
 }
 
 function projectSseFrame(frame: string): string {
+  if (frame === ": keepalive") return "event: session-heartbeat\ndata: {}\n\n";
   if (Buffer.byteLength(frame) > MAX_CHAT_SSE_FRAME_BYTES)
     return projectionErrorFrame(
       "Session event frame exceeds chat projection limit",
@@ -650,6 +651,10 @@ export function registerSessionModeRoutes(
       const recentProvider = auxiliaryRecentProvider(request.method, suffix);
       const localHistoryTarget = auxiliaryHistory ? auxiliaryLocalTarget(request.method, suffix) : null;
       const controller = new AbortController();
+      const accessRead =
+        request.method === "POST" &&
+        pathname === "/api/codex/thread/access" &&
+        (request.body as { release?: unknown } | undefined)?.release !== true;
       // ACP prompts and local inference can legitimately run for several minutes.
       const longRunning = [
         "/api/acp/prompt",
@@ -658,7 +663,7 @@ export function registerSessionModeRoutes(
       ].includes(pathname);
       const timeout = longRunning
         ? undefined
-        : setTimeout(() => controller.abort(), 120_000);
+        : setTimeout(() => controller.abort(), accessRead ? CODEX_STATE_READ_TIMEOUT_MS : 120_000);
       const abort = () => controller.abort();
       request.raw.on("aborted", abort);
       const pendingGoalMutation = request.method === "POST" && [
@@ -666,15 +671,14 @@ export function registerSessionModeRoutes(
         "/api/codex/thread/goal/clear",
         "/api/codex/thread/goal/clear-completed",
       ].includes(pathname);
-      const goalReplyClosed = () => {
+      const cancelOnClose = pendingGoalMutation || accessRead || recentProvider || localHistoryTarget;
+      const abortOnReplyClose = () => {
         if (!reply.raw.writableFinished) controller.abort();
       };
       // Goal preflight may still be waiting before upstream response headers.
       // Browser cancellation must reach that wait before it can write to native.
-      if (pendingGoalMutation) reply.raw.once("close", goalReplyClosed);
-      // Bounded recent reads wait for validation before sending any response.
-      // A completed POST can therefore be abandoned before upstream headers.
-      if (recentProvider || localHistoryTarget) reply.raw.once("close", goalReplyClosed);
+      // These requests can wait before upstream headers arrive.
+      if (cancelOnClose) reply.raw.once("close", abortOnReplyClose);
       try {
         let forwardedBody = request.body;
         if (request.method === "POST" && ["/api/codex/thread/start", "/api/codex/start-thread"].includes(pathname)) {
@@ -726,10 +730,12 @@ export function registerSessionModeRoutes(
             "x-content-type-options": "nosniff",
           });
           reply.raw.flushHeaders?.();
-          reply.raw.write(": session-stream\n\n");
           reply.raw.once("close", () => { if (!reply.raw.writableFinished) controller.abort(); });
+          reply.raw.write(chatProjection
+            ? ": session-stream\n\nevent: session-heartbeat\ndata: {}\n\n"
+            : ": session-stream\n\n");
           for await (const frame of stream) {
-            if (!reply.raw.write(frame)) await once(reply.raw, "drain");
+            if (!reply.raw.write(frame)) await once(reply.raw, "drain", { signal: controller.signal });
           }
           reply.raw.end();
           return;
@@ -793,6 +799,7 @@ export function registerSessionModeRoutes(
         });
         return reply.send(stream);
       } catch (error) {
+        if (accessRead && reply.raw.destroyed) return;
         if (reply.raw.headersSent) {
           controller.abort();
           if (!reply.raw.writableEnded) reply.raw.end();
@@ -817,7 +824,7 @@ export function registerSessionModeRoutes(
       } finally {
         clearTimeout(timeout);
         request.raw.off("aborted", abort);
-        if (pendingGoalMutation || recentProvider || localHistoryTarget) reply.raw.off("close", goalReplyClosed);
+        if (cancelOnClose) reply.raw.off("close", abortOnReplyClose);
       }
     },
   });

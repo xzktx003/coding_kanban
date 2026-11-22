@@ -32,11 +32,38 @@ export function useSessionTabActions() {
           agentCardKey(tabs.detachedCard) !== agentCardKey(card))
       )
         return;
-      useSessionSplitStore.getState().focusKey(agentCardKey(card));
-      tabs.setCurrentAgentCardId(card.id, card.kind);
-      useAcpStore.getState().setActive(false);
-      useAgentSettingsStore.getState().setSelectedAgent(card.kind);
-      if (card.cwd) useWorkspaceStore.getState().setCwd(card.cwd);
+      // Zustand updates its in-memory state before persisting it. If a cache
+      // write fails, finish updating the other input owners before reporting it.
+      let persistenceError: unknown;
+      const update = (apply: () => void) => {
+        try {
+          apply();
+        } catch (error) {
+          persistenceError ??= error;
+        }
+      };
+      update(() =>
+        useSessionSplitStore.getState().focusKey(agentCardKey(card)),
+      );
+      update(() => tabs.setCurrentAgentCardId(card.id, card.kind));
+      const selected = selectedAgentCard(useAgentCenterStore.getState());
+      if (!selected || agentCardKey(selected) !== agentCardKey(card)) {
+        toast.error("会话切换失败，可重新点击标签重试", {
+          description: String(persistenceError),
+        });
+        return;
+      }
+      update(() => useAcpStore.getState().setActive(false));
+      update(() =>
+        useAgentSettingsStore.getState().setSelectedAgent(card.kind),
+      );
+      if (card.cwd)
+        update(() => useWorkspaceStore.getState().setCwd(card.cwd!));
+      if (persistenceError) {
+        toast.error("会话选择未能完整保存，请检查浏览器存储", {
+          description: String(persistenceError),
+        });
+      }
       try {
         if (card.kind === "codex") await codexService.setCurrentThread(card.id);
         else await handleSessionSelect(card.id, card.cwd ?? undefined);
@@ -49,25 +76,61 @@ export function useSessionTabActions() {
     [handleSessionSelect],
   );
 
-  const closeTab = useCallback(
-    async (card: AgentCenterCard) => {
-      const tabs = useAgentCenterStore.getState();
-      const active = selectedAgentCard(tabs);
-      const wasActive = active && agentCardKey(active) === agentCardKey(card);
-      try {
-        const stored = tabs.cards.find(
-          (item) => agentCardKey(item) === agentCardKey(card),
-        );
-        rememberClosedTab(stored ?? card);
-        tabs.removeCard(card);
-      } catch (error) {
-        toast.error("关闭标签未能保存，请检查浏览器存储后重试", {
-          description: String(error),
-        });
-        return;
+  const closeTabs = useCallback(
+    async (cards: AgentCenterCard[], preferred?: AgentCenterCard) => {
+      const initial = useAgentCenterStore.getState();
+      const active = selectedAgentCard(initial);
+      const activeKey = active && agentCardKey(active);
+      const unique = [
+        ...new Map(cards.map((card) => [agentCardKey(card), card])).values(),
+      ];
+      // Close the current input target last, so a batch never navigates through
+      // other tabs that the same gesture is about to close.
+      const ordered = [
+        ...unique.filter((card) => agentCardKey(card) !== activeKey),
+        ...unique.filter((card) => agentCardKey(card) === activeKey),
+      ];
+      let closedActive = false;
+      for (const card of ordered) {
+        const tabs = useAgentCenterStore.getState();
+        const key = agentCardKey(card);
+        const stored =
+          tabs.cards.find((item) => agentCardKey(item) === key) ??
+          (tabs.detachedCard && agentCardKey(tabs.detachedCard) === key
+            ? tabs.detachedCard
+            : undefined);
+        if (!stored) continue;
+        const wasActive = selectedAgentCard(tabs);
+        try {
+          tabs.removeCard(stored);
+          rememberClosedTab(stored);
+          closedActive ||= !!wasActive && agentCardKey(wasActive) === key;
+        } catch (error) {
+          // The journal may have been saved and the store updated before the
+          // separate cache write failed. Preserve that successful close and
+          // finish changing its input target before stopping the batch.
+          const after = useAgentCenterStore.getState();
+          if (
+            !after.cards.some((item) => agentCardKey(item) === key) &&
+            (!after.detachedCard || agentCardKey(after.detachedCard) !== key)
+          ) {
+            rememberClosedTab(stored);
+            closedActive ||= !!wasActive && agentCardKey(wasActive) === key;
+          }
+          toast.error("标签关闭未能完整保存，请检查浏览器存储后重试", {
+            description: String(error),
+          });
+          break;
+        }
       }
-      if (!wasActive) return;
-      const next = selectedAgentCard(useAgentCenterStore.getState());
+      if (!closedActive) return;
+      const tabs = useAgentCenterStore.getState();
+      const next =
+        (preferred &&
+          tabs.cards.find(
+            (card) => agentCardKey(card) === agentCardKey(preferred),
+          )) ??
+        selectedAgentCard(tabs);
       if (next) await selectTab(next);
       else {
         await codexService.setCurrentThread(null);
@@ -81,8 +144,12 @@ export function useSessionTabActions() {
     },
     [selectTab],
   );
+  const closeTab = useCallback(
+    (card: AgentCenterCard) => closeTabs([card]),
+    [closeTabs],
+  );
   useEffect(() => registerSessionTabSelect(selectTab), [selectTab]);
-  return { selectTab, closeTab };
+  return { selectTab, closeTab, closeTabs };
 }
 
 /** Restore once, never follow backend activity back into the user's tab set. */

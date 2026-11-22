@@ -49,6 +49,8 @@ export async function installSessionUxFixture(
   }> = [];
   let followed: FollowedSession[] = [];
   let projects = ["/fixture/项目/very-long-project-path-for-ui-regression"];
+  let tabRevision = 1;
+  let projectRevision = 1;
   const tabSequences = new Map<string, number>(),
     projectSequences = new Map<string, number>();
   const followups = new Map<string, any>();
@@ -120,17 +122,23 @@ export async function installSessionUxFixture(
         sequences = tabs ? tabSequences : projectSequences;
       const client = body?.clientId ?? "fixture";
       let sequence = sequences.get(client) ?? 0;
+      let applied = false;
       for (const operation of body?.operations ?? []) {
         if (operation.seq <= sequence) continue;
         if (tabs) followed = applySessionTabAction(followed, operation.action);
         else projects = applyProjectAction(projects, operation.action);
         sequence = operation.seq;
+        applied = true;
       }
       sequences.set(client, sequence);
+      if (applied) {
+        if (tabs) tabRevision++;
+        else projectRevision++;
+      }
       await route.fulfill({
         json: {
           initialized: true,
-          revision: 1,
+          revision: tabs ? tabRevision : projectRevision,
           sequence,
           ...(tabs ? { cards: followed } : { projects }),
         },

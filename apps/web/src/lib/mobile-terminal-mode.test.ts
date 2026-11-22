@@ -96,7 +96,7 @@ describe("mobile terminal mode", () => {
     );
   });
 
-  it("keeps a wide mobile route in the latest workbench path", () => {
+  it("honors a legacy mobile bookmark at desktop widths", () => {
     assert.equal(
       shouldUsePhoneTerminal({
         location: {
@@ -104,10 +104,9 @@ describe("mobile terminal mode", () => {
           pathname: "/",
           search: "?view=mobile&layout=wide",
         },
-        viewportWidth: 390,
-        viewportHeight: 844,
+        viewportWidth: 1440,
+        viewportHeight: 900,
         workbenchMode: "terminal",
-        coarsePointer: true,
       }),
       true,
     );
@@ -130,7 +129,7 @@ describe("mobile terminal mode", () => {
     );
   });
 
-  it("keeps an explicit narrow layout on the legacy phone path", () => {
+  it("honors an explicit legacy layout even with the desktop flag", () => {
     assert.equal(
       shouldUsePhoneTerminal({
         location: {

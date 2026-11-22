@@ -6,6 +6,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { authHeaders, buildUrl } from "@session/hooks/runtime";
 import { useAgentInteractionVisible } from "@session/session-dom";
+import { onCodexOperationScopeInvalidated } from "@session/services/codexOperationScope";
 import {
   refreshCodexAccess,
   useCodexAccessStore,
@@ -180,26 +181,44 @@ export function CodexAccessNotice({
     }
   };
   useEffect(() => {
+    if (!interactionVisible) return;
     let cancelled = false,
-      inFlight = false;
+      inFlight = false,
+      failures = 0,
+      timer: ReturnType<typeof setTimeout> | undefined;
+    const canRead = () => !document.hidden && navigator.onLine !== false;
     const update = async () => {
-      if (inFlight || cancelled) return;
+      clearTimeout(timer);
+      if (inFlight || cancelled || !canRead()) return;
       inFlight = true;
       try {
-        await refreshCodexAccess(threadId);
+        const result = await refreshCodexAccess(threadId);
+        failures = result.error ? failures + 1 : 0;
       } finally {
         inFlight = false;
+        if (!cancelled && canRead()) {
+          const delay = Math.min(2000 * 2 ** Math.max(0, failures - 1), 15_000);
+          timer = setTimeout(() => void update(), delay);
+        }
       }
     };
+    const wake = () => void update();
+    const stopScope = onCodexOperationScopeInvalidated(wake);
     void update();
-    const timer = window.setInterval(() => void update(), 2000);
-    window.addEventListener("codex-access-changed", update);
+    window.addEventListener("codex-access-changed", wake);
+    window.addEventListener("online", wake);
+    window.addEventListener("offline", wake);
+    document.addEventListener("visibilitychange", wake);
     return () => {
       cancelled = true;
-      clearInterval(timer);
-      window.removeEventListener("codex-access-changed", update);
+      clearTimeout(timer);
+      stopScope();
+      window.removeEventListener("codex-access-changed", wake);
+      window.removeEventListener("online", wake);
+      window.removeEventListener("offline", wake);
+      document.removeEventListener("visibilitychange", wake);
     };
-  }, [threadId]);
+  }, [threadId, interactionVisible]);
   const text =
     error ||
     attachMessage ||

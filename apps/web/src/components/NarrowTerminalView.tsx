@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useState } from "react";
+import type { TerminalPointerInput } from "@agent-orchestrator/shared";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 import { terminalViewPropsAreEqual } from "../lib/terminal-view-props.js";
 import { Terminal } from "@xterm/xterm";
@@ -14,18 +15,26 @@ import {
   streamTerminalOutput,
 } from "../lib/api";
 import {
+  buildMobileTerminalMouseDrag,
+  buildMobileTerminalMouseInput,
   computeMobilePinchFontSize,
   computeMobileTerminalScrollLines,
   getMobileTerminalCursorOptions,
   initializeMobileTerminalCursor,
   loadMobileTerminalFontSize,
   measureTouchDistance,
+  mobileTerminalMouseCell,
+  MOBILE_TERMINAL_DRAG_HOLD_MS,
+  MOBILE_TERMINAL_TAP_MAX_MS,
+  MOBILE_TERMINAL_TOUCH_SLOP,
   saveMobileTerminalFontSize,
+  type TerminalMouseCell,
 } from "../lib/mobile-terminal-touch";
 import {
   recordTerminalFrame,
   registerTerminalWebSocket,
 } from "../lib/resource-diagnostics";
+import { copyTextToClipboard as copySelectedText } from "../lib/clipboard";
 import { decodeOsc52ClipboardPayload } from "../lib/osc52-clipboard";
 import {
   hasDocumentTextSelection,
@@ -86,6 +95,12 @@ interface TerminalViewProps {
   interactive?: boolean;
   inputEnabled?: boolean;
   mobileTouchMode?: boolean;
+  mobileCopyMode?: boolean;
+  mobileTmuxTouch?: boolean;
+  onMobileMouseInput?: (input: TerminalPointerInput, pressesButton: boolean) => void;
+  mobileReadingOffsets?: Map<string, number>;
+  onEndMobileCopy?: () => void;
+  onConnectionPhaseChange?: (phase: TerminalConnectionPhase, retry: () => void) => void;
   fontSize?: number;
   onFontSizeChange?: (fontSize: number) => void;
   onReady?: () => void;
@@ -146,6 +161,12 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
   interactive = true,
   inputEnabled: inputEnabledProp,
   mobileTouchMode = false,
+  mobileCopyMode = false,
+  mobileReadingOffsets,
+  mobileTmuxTouch = false,
+  onMobileMouseInput,
+  onEndMobileCopy,
+  onConnectionPhaseChange,
   fontSize,
   onFontSizeChange,
   onReady,
@@ -181,11 +202,57 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
   const [terminalRenderGeneration, setTerminalRenderGeneration] = useState(0);
   const [connectionPhase, setConnectionPhase] =
     useState<TerminalConnectionPhase>("connecting");
+  const [mobileScrolledBack, setMobileScrolledBack] = useState(false);
+  const [hasMobileSelection, setHasMobileSelection] = useState(false);
+  const [mobileCopyError, setMobileCopyError] = useState(false);
+  const mobileCopyModeRef = useRef(mobileCopyMode);
+  const mobileMouseRef = useRef({ enabled: mobileTmuxTouch, send: onMobileMouseInput });
+  useLayoutEffect(() => {
+    mobileMouseRef.current = { enabled: mobileTmuxTouch, send: onMobileMouseInput };
+  }, [mobileTmuxTouch, onMobileMouseInput]);
+  const selectionStart = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    onConnectionPhaseChange?.(connectionPhase, () => retryConnectionRef.current?.());
+  }, [connectionPhase, onConnectionPhaseChange]);
+  useLayoutEffect(() => {
+    mobileCopyModeRef.current = mobileCopyMode;
+    selectionStart.current = null;
+    setMobileCopyError(false);
+    setHasMobileSelection(false);
+    termRef.current?.clearSelection();
+  }, [mobileCopyMode]);
+
+  const selectMobileCell = (event: ReactPointerEvent<HTMLDivElement>, start: boolean) => {
+    const term = termRef.current;
+    const bounds = term?.element?.querySelector(".xterm-screen")?.getBoundingClientRect();
+    if (!term || !bounds?.width || !bounds.height) return;
+    if (start) {
+      if (event.button !== 0 || !(event.target instanceof Element) ||
+          !event.target.closest(".xterm-screen")) return;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } else if (selectionStart.current === null) {
+      return;
+    }
+
+    const column = Math.max(0, Math.min(term.cols - 1,
+      Math.floor((event.clientX - bounds.left) * term.cols / bounds.width)));
+    const row = term.buffer.active.viewportY + Math.max(0, Math.min(term.rows - 1,
+      Math.floor((event.clientY - bounds.top) * term.rows / bounds.height)));
+    const position = row * term.cols + column;
+    if (start) selectionStart.current = position;
+    const anchor = selectionStart.current ?? position;
+    const first = Math.min(anchor, position);
+    term.select(first % term.cols, Math.floor(first / term.cols), Math.abs(anchor - position) + 1);
+    setHasMobileSelection(term.hasSelection());
+  };
+
 
   useEffect(() => {
     if (!scrollToBottomRequest) return;
     followExternalInputRef.current = true;
     userScrollLockedRef.current = false;
+    setMobileScrolledBack(false);
     termRef.current?.scrollToBottom();
   }, [agentSessionId, scrollToBottomRequest]);
 
@@ -298,6 +365,7 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
     if (!container || !stage) return;
 
     setConnectionPhase("connecting");
+    setMobileScrolledBack(false);
     terminalInputReadyRef.current = false;
     userScrollLockedRef.current = false;
     followExternalInputRef.current = false;
@@ -440,6 +508,13 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
       theme: {
         background: "#0e1217",
         foreground: "#f4f1ea",
+        brightBlack: "#809099",
+        blue: "#76a8e5",
+        cyan: "#83c3cd",
+        green: "#a5ca8e",
+        magenta: "#cfa4dc",
+        red: "#ee9185",
+        yellow: "#eec185",
         cursor: "#ff8f1f",
         selectionBackground: "rgba(255, 152, 0, 0.3)",
       },
@@ -461,6 +536,10 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
     applyPreviewLayout();
     const activeElementBeforeOpen = document.activeElement;
     term.open(stage);
+    if (mobileTouchMode && !inputEnabledRef.current && term.textarea) {
+      // The visible mobile composer owns keyboard input.
+      term.textarea.tabIndex = -1;
+    }
     const inputModeRestoreSequence = getTerminalInputModeRestoreSequence({
       restoreBracketedPaste: restoreBracketedPasteMode,
     });
@@ -789,24 +868,34 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
       const activeBuffer = term.buffer.active;
       if (activeBuffer.viewportY < activeBuffer.baseY) {
         userScrollLockedRef.current = true;
-        return;
+      } else {
+        userScrollLockedRef.current = false;
       }
-
-      userScrollLockedRef.current = false;
+      if (mobileTouchMode) setMobileScrolledBack(userScrollLockedRef.current);
     };
 
+    let restoredReadingPosition = false;
     const reportInitialReadyIfSettled = () => {
       if (
         disposed ||
-        initialReadyReported ||
         !replayCompletionObserved ||
         pendingInitialReplayWrites > 0
       ) {
         return;
       }
 
-      initialReadyReported = true;
-      onReadyRef.current?.();
+      if (!restoredReadingPosition) {
+        restoredReadingPosition = true;
+        const offset = mobileReadingOffsets?.get(agentSessionId);
+        if (offset && !followExternalInputRef.current) {
+          term.scrollToLine(Math.max(0, term.buffer.active.baseY - offset));
+          refreshUserScrollLock();
+        }
+      }
+      if (!initialReadyReported) {
+        initialReadyReported = true;
+        onReadyRef.current?.();
+      }
     };
 
     const terminalWriteQueue: Array<{
@@ -1688,8 +1777,18 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
 
       try {
         applyPreviewLayout();
-        fitAddon.fit();
-        if (followExternalInputRef.current) term.scrollToBottom();
+        const buffer = term.buffer.active;
+        const marker = userScrollLockedRef.current && buffer.type === "normal"
+          ? term.registerMarker(buffer.viewportY - buffer.baseY - buffer.cursorY)
+          : undefined;
+        try {
+          fitAddon.fit();
+          if (followExternalInputRef.current) term.scrollToBottom();
+          else if (marker && !marker.isDisposed) term.scrollToLine(marker.line);
+        } finally {
+          marker?.dispose();
+        }
+        if (mobileTouchMode) refreshUserScrollLock();
         if (term.cols > 0 && term.rows > 0) {
           cachePreviewGeometry(term.cols, term.rows);
         }
@@ -1712,129 +1811,201 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
     };
 
     if (mobileTouchMode && interactive) {
-      const touchState: {
+      const readScreenGrid = () => {
+        const rect = stage
+          .querySelector(".xterm-screen")
+          ?.getBoundingClientRect();
+        if (!rect?.width || !rect.height) return null;
+        const { cols, rows } = term;
+        const identity = [
+          rect.left,
+          rect.top,
+          rect.width,
+          rect.height,
+          cols,
+          rows,
+        ].join(",");
+        return { rect, cols, rows, identity };
+      };
+      type ScreenGrid = NonNullable<ReturnType<typeof readScreenGrid>>;
+      let gesture: {
+        start: Touch;
+        startedAt: number;
         lastY: number;
-        mode: "idle" | "pinch" | "scroll";
-        scrollRemainder: number;
-        startDistance: number;
-        startFontSize: number;
-      } = {
-        lastY: 0,
-        mode: "idle",
-        scrollRemainder: 0,
-        startDistance: 0,
-        startFontSize: initialFontSize,
+        remainder: number;
+        moved: boolean;
+        grid: ScreenGrid | null;
+        drag: TerminalMouseCell[] | null;
+      } | null = null;
+      let pinch: { distance: number; fontSize: number } | null = null;
+
+      const ignoreTouch = (target: EventTarget | null) =>
+        mobileCopyModeRef.current ||
+        (target instanceof Element &&
+          target.closest(".terminal-mobile-bottom-btn") !== null);
+
+      const preventTouch = (event: TouchEvent) => {
+        if (event.cancelable) event.preventDefault();
       };
 
-      const shouldIgnoreMobileTouch = (target: EventTarget | null) =>
-        target instanceof HTMLElement &&
-        target.closest(".terminal-mobile-bottom-btn") !== null;
+      const canSendMouse = () =>
+        mobileMouseRef.current.enabled &&
+        terminalInputReadyRef.current &&
+        term.buffer.active.viewportY === term.buffer.active.baseY;
 
-      const preventMobileTouchDefault = (event: TouchEvent) => {
-        if (event.cancelable) {
-          event.preventDefault();
-        }
-      };
+      const gridStillVisible = (grid: ScreenGrid) =>
+        canSendMouse() && readScreenGrid()?.identity === grid.identity;
+
+      const screenCell = (point: Touch, grid: ScreenGrid) =>
+        mobileTerminalMouseCell(point, grid.rect, grid.cols, grid.rows);
+
+      const reportMouse = (
+        grid: ScreenGrid,
+        input: string,
+        pressesButton: boolean,
+      ) =>
+        mobileMouseRef.current.send?.(
+          { input, cols: grid.cols, rows: grid.rows },
+          pressesButton,
+        );
 
       handleMobileTouchStart = (event) => {
-        if (shouldIgnoreMobileTouch(event.target)) {
-          return;
-        }
-
+        if (ignoreTouch(event.target)) return;
+        preventTouch(event);
         if (event.touches.length === 1) {
-          preventMobileTouchDefault(event);
-          touchState.mode = "scroll";
-          touchState.lastY = event.touches[0]!.clientY;
-          touchState.scrollRemainder = 0;
-          return;
-        }
-
-        if (event.touches.length >= 2) {
-          preventMobileTouchDefault(event);
-          touchState.mode = "pinch";
-          touchState.startDistance = measureTouchDistance(
-            event.touches[0]!,
-            event.touches[1]!,
-          );
-          touchState.startFontSize =
-            typeof term.options.fontSize === "number"
-              ? term.options.fontSize
-              : initialFontSize;
+          const start = event.touches[0]!;
+          const grid = canSendMouse() ? readScreenGrid() : null;
+          gesture = {
+            start,
+            startedAt: event.timeStamp,
+            lastY: start.clientY,
+            remainder: 0,
+            moved: false,
+            grid: grid && screenCell(start, grid) ? grid : null,
+            drag: null,
+          };
+        } else if (event.touches.length >= 2) {
+          gesture = null;
+          pinch = {
+            distance: measureTouchDistance(
+              event.touches[0]!,
+              event.touches[1]!,
+            ),
+            fontSize: term.options.fontSize ?? initialFontSize,
+          };
         }
       };
 
       handleMobileTouchMove = (event) => {
-        if (shouldIgnoreMobileTouch(event.target)) {
-          return;
-        }
+        if (ignoreTouch(event.target)) return;
+        preventTouch(event);
+        if (gesture && event.touches.length === 1) {
+          const point = event.touches[0]!;
+          if (point.identifier !== gesture.start.identifier) return;
+          const grid = gesture.grid;
+          if (grid && !gridStillVisible(grid)) {
+            gesture = null;
+            return;
+          }
+          if (!gesture.moved) {
+            if (
+              measureTouchDistance(gesture.start, point) <
+              MOBILE_TERMINAL_TOUCH_SLOP
+            ) {
+              return;
+            }
+            gesture.moved = true;
+            if (
+              grid &&
+              event.timeStamp - gesture.startedAt >= MOBILE_TERMINAL_DRAG_HOLD_MS
+            ) {
+              gesture.drag = [];
+            }
+          }
+          if (grid && gesture.drag) {
+            const cell = screenCell(point, grid);
+            const previous = gesture.drag.at(-1);
+            if (
+              cell &&
+              (cell.column !== previous?.column || cell.row !== previous?.row)
+            ) {
+              if (gesture.drag.length === 24) gesture.drag.pop();
+              gesture.drag.push(cell);
+            }
+            return;
+          }
 
-        if (event.touches.length === 1 && touchState.mode === "scroll") {
-          preventMobileTouchDefault(event);
-          const nextY = event.touches[0]!.clientY;
-          const deltaY = nextY - touchState.lastY;
-          const result = computeMobileTerminalScrollLines({
-            accumulatedDeltaY: touchState.scrollRemainder + deltaY,
-            lineHeight: getTerminalLineHeight(),
-          });
-
-          touchState.lastY = nextY;
-          touchState.scrollRemainder = result.remainingDeltaY;
-          if (result.scrollLines !== 0) {
+          const { remainingDeltaY, scrollLines } =
+            computeMobileTerminalScrollLines({
+              accumulatedDeltaY:
+                gesture.remainder + point.clientY - gesture.lastY,
+              lineHeight: getTerminalLineHeight(),
+            });
+          gesture.lastY = point.clientY;
+          gesture.remainder = remainingDeltaY;
+          if (scrollLines === 0) return;
+          if (grid) {
+            const cell = screenCell(gesture.start, grid);
+            if (cell) {
+              reportMouse(
+                grid,
+                buildMobileTerminalMouseInput(cell, scrollLines),
+                false,
+              );
+            }
+          } else {
             followExternalInputRef.current = false;
-            term.scrollLines(result.scrollLines);
+            term.scrollLines(scrollLines);
+            refreshUserScrollLock();
           }
-          return;
-        }
-
-        if (event.touches.length >= 2) {
-          preventMobileTouchDefault(event);
-          const nextDistance = measureTouchDistance(
-            event.touches[0]!,
-            event.touches[1]!,
-          );
+        } else if (pinch && event.touches.length >= 2) {
           const nextFontSize = computeMobilePinchFontSize({
-            currentDistance: nextDistance,
-            startDistance: touchState.startDistance,
-            startFontSize: touchState.startFontSize,
+            currentDistance: measureTouchDistance(
+              event.touches[0]!,
+              event.touches[1]!,
+            ),
+            startDistance: pinch.distance,
+            startFontSize: pinch.fontSize,
           });
-
-          if (nextFontSize !== term.options.fontSize) {
-            term.options.fontSize = nextFontSize;
-            saveMobileTerminalFontSize(nextFontSize);
-            onFontSizeChangeRef.current?.(nextFontSize);
-            fitTerminal();
-            flushResize();
-          }
+          if (nextFontSize === term.options.fontSize) return;
+          term.options.fontSize = nextFontSize;
+          saveMobileTerminalFontSize(nextFontSize);
+          onFontSizeChangeRef.current?.(nextFontSize);
+          fitTerminal();
+          flushResize();
         }
       };
 
       handleMobileTouchEnd = (event) => {
-        if (shouldIgnoreMobileTouch(event.target)) {
-          return;
+        const point = event.changedTouches[0];
+        const grid = gesture?.grid;
+        if (
+          event.type === "touchend" &&
+          !ignoreTouch(event.target) &&
+          event.touches.length === 0 &&
+          gesture &&
+          grid &&
+          point?.identifier === gesture.start.identifier &&
+          gridStillVisible(grid)
+        ) {
+          preventTouch(event);
+          if (gesture.drag) {
+            const start = screenCell(gesture.start, grid);
+            const input =
+              start && buildMobileTerminalMouseDrag(start, gesture.drag);
+            if (input) reportMouse(grid, input, true);
+          } else if (
+            !gesture.moved &&
+            event.timeStamp - gesture.startedAt <= MOBILE_TERMINAL_TAP_MAX_MS &&
+            measureTouchDistance(gesture.start, point) <
+              MOBILE_TERMINAL_TOUCH_SLOP
+          ) {
+            const cell = screenCell(point, grid);
+            if (cell) reportMouse(grid, buildMobileTerminalMouseInput(cell), true);
+          }
         }
-
-        if (event.touches.length === 0) {
-          touchState.mode = "idle";
-          touchState.scrollRemainder = 0;
-          return;
-        }
-
-        if (event.touches.length === 1) {
-          touchState.mode = "scroll";
-          touchState.lastY = event.touches[0]!.clientY;
-          touchState.scrollRemainder = 0;
-          return;
-        }
-
-        touchState.mode = "pinch";
-        touchState.startDistance = measureTouchDistance(
-          event.touches[0]!,
-          event.touches[1]!,
-        );
-        touchState.startFontSize =
-          typeof term.options.fontSize === "number"
-            ? term.options.fontSize
-            : initialFontSize;
+        gesture = null;
+        if (event.touches.length < 2) pinch = null;
       };
 
       container.addEventListener(
@@ -2444,6 +2615,18 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
     visibilityObserver?.observe(container);
 
     return () => {
+      if (mobileReadingOffsets && restoredReadingPosition) {
+        mobileReadingOffsets.delete(agentSessionId);
+        const buffer = term.buffer.active;
+        const offset = buffer.baseY - buffer.viewportY;
+        if (userScrollLockedRef.current && offset > 0) {
+          mobileReadingOffsets.set(agentSessionId, offset);
+          if (mobileReadingOffsets.size > 64) {
+            const oldest = mobileReadingOffsets.keys().next().value;
+            if (oldest) mobileReadingOffsets.delete(oldest);
+          }
+        }
+      }
       disposed = true;
       window.removeEventListener("resize", handleWindowResize);
       resizeObserver.disconnect();
@@ -2599,6 +2782,7 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
     suspended,
     terminalRenderGeneration,
     wheelPassthrough,
+    mobileReadingOffsets,
   ]);
 
   useEffect(() => {
@@ -2623,6 +2807,9 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
         height: "100%",
         overflow: "hidden",
       }}
+      onPointerDownCapture={mobileCopyMode ? (event) => selectMobileCell(event, true) : undefined}
+      onPointerMove={mobileCopyMode ? (event) => selectMobileCell(event, false) : undefined}
+      onLostPointerCapture={() => { selectionStart.current = null; }}
       onDragOver={(e) => {
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";
@@ -2645,20 +2832,40 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
       {!interactive && !suspended && (
         <div ref={stageRef} className="terminal-view-stage" />
       )}
-      {mobileTouchMode && interactive && (
+      {mobileCopyMode && (
+        <div className="phone-terminal-copy-bar" role="group" aria-label="选择并复制终端文本">
+          <span role="status">{mobileCopyError ? "复制失败，请允许访问剪贴板" : "在终端上拖动选择文字"}</span>
+          <button type="button" onClick={onEndMobileCopy}>取消</button>
+          <button
+            disabled={!hasMobileSelection}
+            onClick={async () => {
+              const text = termRef.current?.getSelection();
+              if (!text) return;
+              const copied = await copySelectedText(text).catch(() => false);
+              if (copied) onEndMobileCopy?.();
+              else setMobileCopyError(true);
+            }}
+            type="button"
+          >
+            复制
+          </button>
+        </div>
+      )}
+      {mobileTouchMode && interactive && mobileScrolledBack && !mobileCopyMode && (
         <button
           className="terminal-mobile-bottom-btn"
           onClick={() => {
             userScrollLockedRef.current = false;
+            setMobileScrolledBack(false);
             termRef.current?.scrollToBottom();
           }}
           title="回到终端底部并继续看最新输出"
           type="button"
         >
-          底部
+          回到底部
         </button>
       )}
-      {interactive && (
+      {interactive && !onConnectionPhaseChange && (
         <TerminalConnectionFeedback
           phase={connectionPhase}
           onRetry={() => retryConnectionRef.current?.()}

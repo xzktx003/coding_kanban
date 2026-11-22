@@ -6,6 +6,7 @@ vi.mock("./claudeConnectionRecovery", () => ({
   refreshClaudeConnection: api.connection,
 }));
 vi.mock("./followupService", () => ({
+  isFollowupThreadArchived: () => false,
   followupService: { load: vi.fn() },
   useFollowupStore: { getState: () => ({ threads: {} }) },
 }));

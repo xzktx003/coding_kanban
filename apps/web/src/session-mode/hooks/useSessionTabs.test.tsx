@@ -71,7 +71,9 @@ it("reopen uses the registered tab select after the closed tab returns", async (
   renderHook(useSessionTabActions);
   const { result } = renderHook(useSessionTabActions);
   await act(() => result.current.closeTab(b));
-  expect(useAgentCenterStore.getState().cards.map((card) => card.id)).toEqual(["a"]);
+  expect(useAgentCenterStore.getState().cards.map((card) => card.id)).toEqual([
+    "a",
+  ]);
   const closed = takeClosedTab();
   expect(closed?.id).toBe("b");
   useAgentCenterStore.getState().addAgentCard(closed!, { activate: true });
@@ -84,6 +86,142 @@ it("closing an unselected tab preserves the input target", async () => {
   await act(() => result.current.closeTab(b));
   expect(selectCodex).not.toHaveBeenCalled();
   expect(useAgentCenterStore.getState().currentAgentCardId).toBe("a");
+});
+
+it("closes a batch without selecting intermediate tabs, then selects the retained anchor", async () => {
+  const c = { kind: "codex" as const, id: "c", cwd: "/c" };
+  const d = { kind: "codex" as const, id: "d", cwd: "/d" };
+  useAgentCenterStore.setState({ cards: [a, b, c, d] });
+  useCodexStore.setState({
+    threadStatusMap: { a: { type: "active", activeFlags: [] } },
+  });
+  const { result } = renderHook(useSessionTabActions);
+
+  await act(() => result.current.closeTabs([a, b], c));
+
+  expect(useAgentCenterStore.getState().cards).toEqual([c, d]);
+  expect(useAgentCenterStore.getState().currentAgentCardId).toBe("c");
+  expect(selectCodex).toHaveBeenCalledExactlyOnceWith("c");
+  expect(useCodexStore.getState().threadStatusMap.a?.type).toBe("active");
+  expect(takeClosedTab()).toEqual(a);
+  expect(takeClosedTab()).toEqual(b);
+});
+
+it("closes background tabs in a batch without changing the input target", async () => {
+  const c = { kind: "cc" as const, id: "b", cwd: "/claude" };
+  useAgentCenterStore.setState({ cards: [a, b, c] });
+  const { result } = renderHook(useSessionTabActions);
+
+  await act(() => result.current.closeTabs([b, c], a));
+
+  expect(useAgentCenterStore.getState().cards).toEqual([a]);
+  expect(useAgentCenterStore.getState().currentAgentCardId).toBe("a");
+  expect(selectCodex).not.toHaveBeenCalled();
+  expect(selectCC).not.toHaveBeenCalled();
+});
+
+it("selects the retained Claude tab when the active Codex tab is closed", async () => {
+  const claude = { kind: "cc" as const, id: "claude", cwd: "/claude" };
+  useAgentCenterStore.setState({ cards: [a, claude] });
+  const { result } = renderHook(useSessionTabActions);
+
+  await act(() => result.current.closeTabs([a], claude));
+
+  expect(useAgentCenterStore.getState().currentAgentCardKind).toBe("cc");
+  expect(useAgentSettingsStore.getState().selectedAgent).toBe("cc");
+  expect(selectCC).toHaveBeenCalledExactlyOnceWith("claude", "/claude");
+  expect(selectCodex).not.toHaveBeenCalled();
+});
+
+it("stops a batch when its close operation cannot be saved", async () => {
+  const original = Storage.prototype.setItem;
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key.startsWith("kanban.session.tab-operation."))
+        throw new Error("storage unavailable");
+      return original.call(this, key, value);
+    });
+  try {
+    const { result } = renderHook(useSessionTabActions);
+    await act(() => result.current.closeTabs([a, b], b));
+    expect(useAgentCenterStore.getState().cards).toEqual([a, b]);
+    expect(useAgentCenterStore.getState().currentAgentCardId).toBe("a");
+    expect(selectCodex).not.toHaveBeenCalled();
+    expect(takeClosedTab()).toBeNull();
+  } finally {
+    storage.mockRestore();
+  }
+});
+
+it("keeps the active tab and records only successful closes after a partial storage failure", async () => {
+  const c = { kind: "codex" as const, id: "c", cwd: "/c" };
+  useAgentCenterStore.setState({ cards: [a, b, c] });
+  const original = Storage.prototype.setItem;
+  let writes = 0;
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key.startsWith("kanban.session.tab-operation.") && ++writes === 2)
+        throw new Error("storage unavailable");
+      return original.call(this, key, value);
+    });
+  try {
+    const { result } = renderHook(useSessionTabActions);
+    await act(() => result.current.closeTabs([a, b, c]));
+    expect(useAgentCenterStore.getState().cards).toEqual([a, c]);
+    expect(useAgentCenterStore.getState().currentAgentCardId).toBe("a");
+    expect(selectCodex).not.toHaveBeenCalled();
+    expect(takeClosedTab()).toEqual(b);
+    expect(takeClosedTab()).toBeNull();
+  } finally {
+    storage.mockRestore();
+  }
+});
+
+it("updates the input target when closing succeeded but the tab cache write fails", async () => {
+  const original = Storage.prototype.setItem;
+  let failCacheWrite = true;
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key === "kanban.session.agent-center-store" && failCacheWrite) {
+        failCacheWrite = false;
+        throw new Error("cache unavailable");
+      }
+      return original.call(this, key, value);
+    });
+  try {
+    const { result } = renderHook(useSessionTabActions);
+    await act(() => result.current.closeTab(a));
+    expect(useAgentCenterStore.getState().cards).toEqual([b]);
+    expect(useAgentCenterStore.getState().currentAgentCardId).toBe("b");
+    expect(selectCodex).toHaveBeenCalledExactlyOnceWith("b");
+    expect(takeClosedTab()).toEqual(a);
+  } finally {
+    storage.mockRestore();
+  }
+});
+
+it("keeps the selected input target correct if subsequent local cache writes also fail", async () => {
+  const original = Storage.prototype.setItem;
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (!key.startsWith("kanban.session.tab-operation."))
+        throw new Error("cache unavailable");
+      return original.call(this, key, value);
+    });
+  try {
+    const { result } = renderHook(useSessionTabActions);
+    await act(() => result.current.closeTab(a));
+    expect(useAgentCenterStore.getState().cards).toEqual([b]);
+    expect(useAgentCenterStore.getState().currentAgentCardId).toBe("b");
+    expect(selectCodex).toHaveBeenCalledExactlyOnceWith("b");
+    expect(takeClosedTab()).toEqual(a);
+  } finally {
+    storage.mockRestore();
+  }
 });
 it("restores the selected tab once, without reopening tabs on background state changes", async () => {
   const { rerender } = renderHook(useRestoreSessionTabs);

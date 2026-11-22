@@ -50,6 +50,18 @@ it("merges concurrent read-only queries and does not notify subscribers for iden
     unsubscribe();
   }
 });
+it("accepts a read-only response at the observed 4.5 second delay", async () => {
+  vi.useFakeTimers();
+  vi.mocked(threadAccess).mockImplementationOnce(
+    () => new Promise((resolve) => setTimeout(() => resolve({
+      state: "owned", reason: "", generation: 1,
+    }), 4507)),
+  );
+  const read = refreshCodexAccess("slow");
+  await vi.advanceTimersByTimeAsync(4507);
+  expect(await read).toMatchObject({ access: { state: "owned", generation: 1 } });
+  expect(threadAccess).toHaveBeenCalledOnce();
+});
 it.each(["readonly", "owned"] as const)(
   "permits an explicit send to the original %s thread",
   async (state) => {

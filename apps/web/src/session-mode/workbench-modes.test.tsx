@@ -202,17 +202,17 @@ it("keeps three visible workbenches and hides the paused ChatGPT entry", async (
 
 it("synchronizes history navigation and saved Codex preference without duplicate mounts", async () => {
   localStorage.setItem(WORKBENCH_MODE_KEY, "codex");
-  history.replaceState(null, "", "/mobile?session=abc#details");
+  history.replaceState(null, "", "/?session=abc#details");
   render(<WorkbenchShell />);
   const codex = await screen.findByTestId("codex-app");
   const changed = vi.fn();
   window.addEventListener("workbench-mode-changed", changed);
   try {
-    history.replaceState(null, "", "/mobile?session=abc&mode=terminal#details");
+    history.replaceState(null, "", "/?session=abc&mode=terminal#details");
     fireEvent.popState(window);
     const terminal = await screen.findByTestId("terminal-app");
     expect(codex.closest("[hidden][inert]")).not.toBeNull();
-    history.replaceState(null, "", "/mobile?session=abc&mode=codex#details");
+    history.replaceState(null, "", "/?session=abc&mode=codex#details");
     fireEvent.popState(window);
     await waitFor(() => expect(codex.getAttribute("data-active")).toBe("true"));
     expect(terminal.getAttribute("data-active")).toBe("false");
@@ -234,17 +234,17 @@ it("synchronizes history navigation and saved Codex preference without duplicate
 
 it("restores the saved fourth mode on unknown history entries without remounting", async () => {
   localStorage.setItem(WORKBENCH_MODE_KEY, "chatgpt");
-  history.replaceState(null, "", "/mobile?session=abc#details");
+  history.replaceState(null, "", "/?session=abc#details");
   render(<WorkbenchShell />);
   const chatgpt = await screen.findByTestId("chatgpt-app");
   const changed = vi.fn();
   window.addEventListener("workbench-mode-changed", changed);
   try {
-    history.replaceState(null, "", "/mobile?session=abc&mode=terminal#details");
+    history.replaceState(null, "", "/?session=abc&mode=terminal#details");
     fireEvent.popState(window);
     const terminal = await screen.findByTestId("terminal-app");
     expect(chatgpt.closest("[hidden][inert]")).not.toBeNull();
-    history.replaceState(null, "", "/mobile?session=abc&mode=unknown#details");
+    history.replaceState(null, "", "/?session=abc&mode=unknown#details");
     fireEvent.popState(window);
     await waitFor(() =>
       expect(chatgpt.getAttribute("data-active")).toBe("true"),
@@ -264,6 +264,27 @@ it("restores the saved fourth mode on unknown history entries without remounting
   } finally {
     window.removeEventListener("workbench-mode-changed", changed);
   }
+});
+
+it("opens the phone terminal from a legacy bookmark and honors explicit mode changes", async () => {
+  localStorage.setItem(WORKBENCH_MODE_KEY, "codex");
+  history.replaceState(null, "", "/?layout=narrow&session=abc#details");
+  render(<WorkbenchShell />);
+  const terminal = await screen.findByTestId("terminal-app");
+  expect(terminal.getAttribute("data-active")).toBe("true");
+  expect(screen.queryByTestId("codex-app")).toBeNull();
+
+  history.replaceState(null, "", "/?view=mobile&mode=codex&session=abc#details");
+  fireEvent.popState(window);
+  const codex = await screen.findByTestId("codex-app");
+  expect(codex.getAttribute("data-active")).toBe("true");
+
+  history.replaceState(null, "", "/?layout=narrow&session=abc#details");
+  fireEvent.popState(window);
+  await waitFor(() => expect(terminal.getAttribute("data-active")).toBe("true"));
+  expect(codex.getAttribute("data-active")).toBe("false");
+  expect(lifecycle.mounts.terminal).toBe(1);
+  expect(location.hash).toBe("#details");
 });
 
 it("isolates a fourth-mode render failure and offers an explicit terminal fallback", async () => {

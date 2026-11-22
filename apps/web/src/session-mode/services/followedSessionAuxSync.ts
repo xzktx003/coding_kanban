@@ -4,7 +4,7 @@ import { useAgentCenterStore } from "../stores/useAgentCenterStore";
 import { useCCStore } from "../stores/cc";
 import { useCodexStore } from "../components/codex/stores";
 import { openedSessions } from "./openedSessions";
-import { followupService, useFollowupStore } from "./followupService";
+import { followupService, isFollowupThreadArchived, useFollowupStore } from "./followupService";
 import { ccReadSessionTranscript } from "./apiAdapt/cc";
 import { fromSdkMessages } from "../components/cc/utils/fromSdkMessages";
 import {
@@ -328,6 +328,8 @@ export function startFollowedSessionAuxSync() {
     for (const [key, controller] of controllers)
       if (!keys.has(key)) controller.abort();
     for (const card of members) {
+      if (!force && card.kind === "codex" && isFollowupThreadArchived(card.id))
+        continue;
       const key = `${card.kind}:${card.id}`;
       const queue = useFollowupStore.getState().threads[card.id];
       const codex = useCodexStore.getState();
@@ -359,7 +361,7 @@ export function startFollowedSessionAuxSync() {
       controllers.set(key, controller);
       const operation =
         card.kind === "codex"
-          ? followupService.load(card.id, { signal: controller.signal })
+          ? followupService.load(card.id, { signal: controller.signal, priority: "background" })
           : Promise.allSettled([
               refreshClaudeConnection(
                 card.id,
@@ -421,7 +423,13 @@ export function startFollowedSessionAuxSync() {
     agents: ["cc", "codex"],
     onOpen: () => tick(),
     onResync: () => tick(true),
-    onEvent: () => {},
+    onEvent(event) {
+      if (event.event !== "codex:notification") return;
+      const notification = event.payload as { method?: string; params?: { threadId?: unknown } } | null;
+      const id = notification?.params?.threadId;
+      if (notification?.method === "thread/unarchived" && typeof id === "string")
+        followupService.refreshAfterUnarchive(id);
+    },
   });
   const timer = setInterval(wake, 1000);
   window.addEventListener("online", wake);

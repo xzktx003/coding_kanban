@@ -36,8 +36,17 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "../ui/context-menu";
 import { FollowedSessionsMenu } from "./FollowedSessionsMenu";
 import {
   sessionTabDrag,
@@ -51,21 +60,42 @@ import { createSessionTabInsertionMarker } from "./sessionTabPreview";
 import { toast } from "sonner";
 import { writeNativeMarkdownClipboard } from "../codex/presentation/nativeMarkdownClipboard";
 
+type BatchClose = "left" | "right" | "others" | "all";
+function batchCloseItems(index: number, count: number) {
+  return [
+    { action: "left" as const, label: "关闭左侧标签", disabled: index === 0 },
+    {
+      action: "right" as const,
+      label: "关闭右侧标签",
+      disabled: index === count - 1,
+    },
+    { action: "others" as const, label: "关闭其他标签", disabled: count <= 1 },
+    {
+      action: "all" as const,
+      label: "关闭此组所有标签",
+      disabled: count === 0,
+    },
+  ];
+}
+
 const SessionTab = memo(function SessionTab({
   card,
   selected,
   tabbable,
   onSelect,
   onClose,
+  onBatchClose,
   onKeyDown,
   draggableProject,
   index,
+  count,
 }: {
   card: AgentCenterCard;
   selected: boolean;
   tabbable: boolean;
   onSelect: (card: AgentCenterCard) => void;
   onClose: (card: AgentCenterCard) => void;
+  onBatchClose: (card: AgentCenterCard, action: BatchClose) => void;
   onKeyDown: (
     event: KeyboardEvent<HTMLButtonElement>,
     card: AgentCenterCard,
@@ -73,12 +103,45 @@ const SessionTab = memo(function SessionTab({
   ) => void;
   draggableProject: boolean;
   index: number;
+  count: number;
 }) {
   const project = useSessionProject(card);
   const renameRef = useRef<HTMLSpanElement>(null);
   const [windowAction, setWindowAction] = useState<
-    typeof import("@session/services/openSessionWindow").openSessionWindow | null
+    | typeof import("@session/services/openSessionWindow").openSessionWindow
+    | null
   >(null);
+  const [tabMenuOpen, setTabMenuOpen] = useState(false);
+  const menuTouch = useRef<{ pointerId: number; x: number; y: number } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!selected) {
+      setTabMenuOpen(false);
+      menuTouch.current = null;
+      return;
+    }
+    const clearTouch = () => {
+      menuTouch.current = null;
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) clearTouch();
+    };
+    window.addEventListener("blur", clearTouch);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("blur", clearTouch);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [selected]);
+  const changeTabMenuOpen = (open: boolean) => {
+    setTabMenuOpen(open);
+    if (open && !windowAction)
+      void import("@session/services/openSessionWindow").then(
+        (module) => setWindowAction(() => module.openSessionWindow),
+        () => toast.error("新窗口入口未能加载，请关闭菜单后重试。"),
+      );
+  };
   const groupTree = useSessionSplitStore((s) => (selected ? s.tree : null));
   const groups = groupTree ? splitGroups(groupTree) : [];
   const threads = useCodexStore((s) => s.threads);
@@ -126,6 +189,11 @@ const SessionTab = memo(function SessionTab({
         data-tab-key={agentCardKey(card)}
         title={`${card.kind === "codex" ? "Codex" : "Claude"} · ${title}\n${card.cwd ?? ""}\n拖动到正文边缘分屏；拖到标签排序；Alt+Shift+左右键移动标签`}
         onClick={(event) => {
+          // Control-click is a context-menu gesture on macOS, not a selection.
+          if (event.ctrlKey) {
+            event.stopPropagation();
+            return;
+          }
           event.currentTarget.focus();
           onSelect(card);
         }}
@@ -152,22 +220,75 @@ const SessionTab = memo(function SessionTab({
         </button>
       </span>
       {selected && (
-        <DropdownMenu onOpenChange={(open) => {
-          if (open && !windowAction) void import("@session/services/openSessionWindow").then(module => setWindowAction(() => module.openSessionWindow), () => toast.error("新窗口入口未能加载，请关闭菜单后重试。"));
-        }}>
+        <DropdownMenu open={tabMenuOpen} onOpenChange={changeTabMenuOpen}>
           <DropdownMenuTrigger asChild>
             <button
               type="button"
               className="session-tab-mobile-menu"
               aria-label={`标签操作：${title}`}
+              onPointerDown={(event) => {
+                if (event.pointerType !== "touch") {
+                  menuTouch.current = null;
+                  return;
+                }
+                // Radix normally opens on pointerdown. Defer touch until a
+                // completed tap so a swipe can still scroll the tab strip.
+                event.preventDefault();
+                event.stopPropagation();
+                menuTouch.current = event.isPrimary
+                  ? {
+                      pointerId: event.pointerId,
+                      x: event.clientX,
+                      y: event.clientY,
+                    }
+                  : null;
+              }}
+              onPointerMove={(event) => {
+                const start = menuTouch.current;
+                if (
+                  start?.pointerId === event.pointerId &&
+                  Math.hypot(event.clientX - start.x, event.clientY - start.y) >
+                    8
+                )
+                  menuTouch.current = null;
+              }}
+              onPointerCancel={() => {
+                menuTouch.current = null;
+              }}
+              onPointerUp={(event) => {
+                const start = menuTouch.current;
+                if (!start || start.pointerId !== event.pointerId) return;
+                menuTouch.current = null;
+                const bounds = event.currentTarget.getBoundingClientRect();
+                if (
+                  Math.hypot(
+                    event.clientX - start.x,
+                    event.clientY - start.y,
+                  ) <= 8 &&
+                  event.clientX >= bounds.left &&
+                  event.clientX <= bounds.right &&
+                  event.clientY >= bounds.top &&
+                  event.clientY <= bounds.bottom
+                )
+                  changeTabMenuOpen(!tabMenuOpen);
+              }}
+              onContextMenu={(event) => {
+                const pointerType = (event.nativeEvent as PointerEvent)
+                  .pointerType;
+                if (pointerType && pointerType !== "touch") {
+                  menuTouch.current = null;
+                  return;
+                }
+                if (!menuTouch.current) return;
+                menuTouch.current = null;
+                event.preventDefault();
+                event.stopPropagation();
+              }}
             >
               <MoreHorizontal size={16} />
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="end"
-            className="session-tab-project-menu"
-          >
+          <DropdownMenuContent align="end" className="session-tab-project-menu">
             <DropdownMenuLabel className="session-project-full-path">
               {projectPath || "项目未知：这条会话尚无项目目录，请先确认项目。"}
             </DropdownMenuLabel>
@@ -191,8 +312,8 @@ const SessionTab = memo(function SessionTab({
                 <DropdownMenuItem
                   onSelect={() => {
                     if (!projectPath) return;
-                    void writeNativeMarkdownClipboard(projectPath).catch(
-                      () => toast.error("复制失败，请从项目详情中重试。"),
+                    void writeNativeMarkdownClipboard(projectPath).catch(() =>
+                      toast.error("复制失败，请从项目详情中重试。"),
                     );
                   }}
                 >
@@ -231,6 +352,21 @@ const SessionTab = memo(function SessionTab({
             <DropdownMenuItem onSelect={() => onClose(card)}>
               关闭标签
             </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {batchCloseItems(index, count).map(
+              ({ action, label, disabled }) => (
+                <DropdownMenuItem
+                  key={action}
+                  disabled={disabled}
+                  onSelect={() => onBatchClose(card, action)}
+                >
+                  {label}
+                </DropdownMenuItem>
+              ),
+            )}
+            <DropdownMenuLabel className="session-tab-close-menu-help">
+              仅关闭本组标签，后台任务继续运行
+            </DropdownMenuLabel>
             {groups.length > 1 &&
               groups.map(
                 (g, i) =>
@@ -280,7 +416,7 @@ export function SessionTabs({ groupId }: { groupId?: string } = {}) {
     : active
       ? agentCardKey(active)
       : null;
-  const { selectTab, closeTab } = useSessionTabActions();
+  const { selectTab, closeTab, closeTabs } = useSessionTabActions();
   const strip = useRef<HTMLDivElement>(null);
   const dragKey = useRef<string | null>(null);
   const [dropKey, setDropKey] = useState<string | null>(null);
@@ -291,6 +427,7 @@ export function SessionTabs({ groupId }: { groupId?: string } = {}) {
   const handlers = useRef({
     select: (_card: AgentCenterCard) => {},
     close: (_card: AgentCenterCard) => {},
+    batch: (_card: AgentCenterCard, _action: BatchClose) => {},
     keyDown: (
       _event: KeyboardEvent<HTMLButtonElement>,
       _card: AgentCenterCard,
@@ -303,6 +440,11 @@ export function SessionTabs({ groupId }: { groupId?: string } = {}) {
   );
   const closeCard = useCallback(
     (card: AgentCenterCard) => handlers.current.close(card),
+    [],
+  );
+  const closeBatch = useCallback(
+    (card: AgentCenterCard, action: BatchClose) =>
+      handlers.current.batch(card, action),
     [],
   );
   const onTabKeyDown = useCallback(
@@ -411,6 +553,43 @@ export function SessionTabs({ groupId }: { groupId?: string } = {}) {
       void selectTab(card);
     },
     close,
+    batch: (card, action) => {
+      // Re-read both membership and order when the action is chosen: another
+      // page or a drag can change the visible group while the menu is open.
+      const state = useAgentCenterStore.getState();
+      const group = groupId
+        ? splitGroups(useSessionSplitStore.getState().tree).find(
+            (item) => item.id === groupId,
+          )
+        : undefined;
+      if (groupId && !group) return;
+      const available = [
+        ...state.cards,
+        ...(state.detachedCard ? [state.detachedCard] : []),
+      ];
+      const currentCards = group
+        ? group.keys
+            .map((key) => available.find((item) => agentCardKey(item) === key))
+            .filter((item): item is AgentCenterCard => Boolean(item))
+        : state.cards;
+      const index = currentCards.findIndex(
+        (item) => agentCardKey(item) === agentCardKey(card),
+      );
+      if (index < 0) return;
+      const targets =
+        action === "left"
+          ? currentCards.slice(0, index)
+          : action === "right"
+            ? currentCards.slice(index + 1)
+            : action === "others"
+              ? currentCards.filter((_, itemIndex) => itemIndex !== index)
+              : currentCards;
+      void closeTabs(targets, action === "all" ? undefined : card);
+      if (action === "all") {
+        const next = selectedAgentCard(useAgentCenterStore.getState());
+        focusTab(next ? agentCardKey(next) : null);
+      }
+    },
     keyDown,
   };
   return (
@@ -484,60 +663,90 @@ export function SessionTabs({ groupId }: { groupId?: string } = {}) {
         {visibleCards.map((card, index) => {
           const key = agentCardKey(card);
           return (
-            <div
-              key={key}
-              className="session-tab"
-              data-active={key === activeKey}
-              data-drop={key === dropKey}
-              data-session-drag-key={key}
-              draggable={!groupId || typeof PointerEvent === "undefined"}
-              onDragStart={(event) => {
-                dragKey.current = key;
-                sessionTabDrag.key = key;
-                event.dataTransfer.effectAllowed = "move";
-                event.dataTransfer.setData(SESSION_TAB_MIME, key);
-              }}
-              onDragOver={(event) => {
-                if (groupId) return;
-                if (!sessionTabDrag.key) return;
-                event.preventDefault();
-                setDropKey(key);
-              }}
-              onDrop={(event) => {
-                if (groupId) return; // The strip handles precise insertion and empty space.
-                event.preventDefault();
-                const draggedKey = sessionDragKey(event.dataTransfer);
-                const source = draggedKey
-                  ? sessionDragCard(draggedKey)
-                  : undefined;
-                if (source) {
-                  tabs.moveCard(source, card);
-                  if (groupId) {
-                    layout.place(agentCardKey(source), groupId, "center", key);
-                    void selectTab(source);
-                  }
-                }
-                dragKey.current = null;
-                sessionTabDrag.key = null;
-                setDropKey(null);
-              }}
-              onDragEnd={() => {
-                dragKey.current = null;
-                sessionTabDrag.key = null;
-                setDropKey(null);
-              }}
-            >
-              <SessionTab
-                card={card}
-                selected={key === activeKey}
-                tabbable={key === activeKey || (!activeKey && index === 0)}
-                index={index}
-                onSelect={selectCard}
-                onClose={closeCard}
-                onKeyDown={onTabKeyDown}
-                draggableProject={Boolean(groupId)}
-              />
-            </div>
+            <ContextMenu key={key}>
+              <ContextMenuTrigger asChild>
+                <div
+                  className="session-tab"
+                  data-active={key === activeKey}
+                  data-drop={key === dropKey}
+                  data-session-drag-key={key}
+                  draggable={!groupId || typeof PointerEvent === "undefined"}
+                  onDragStart={(event) => {
+                    dragKey.current = key;
+                    sessionTabDrag.key = key;
+                    event.dataTransfer.effectAllowed = "move";
+                    event.dataTransfer.setData(SESSION_TAB_MIME, key);
+                  }}
+                  onDragOver={(event) => {
+                    if (groupId) return;
+                    if (!sessionTabDrag.key) return;
+                    event.preventDefault();
+                    setDropKey(key);
+                  }}
+                  onDrop={(event) => {
+                    if (groupId) return; // The strip handles precise insertion and empty space.
+                    event.preventDefault();
+                    const draggedKey = sessionDragKey(event.dataTransfer);
+                    const source = draggedKey
+                      ? sessionDragCard(draggedKey)
+                      : undefined;
+                    if (source) {
+                      tabs.moveCard(source, card);
+                      if (groupId) {
+                        layout.place(
+                          agentCardKey(source),
+                          groupId,
+                          "center",
+                          key,
+                        );
+                        void selectTab(source);
+                      }
+                    }
+                    dragKey.current = null;
+                    sessionTabDrag.key = null;
+                    setDropKey(null);
+                  }}
+                  onDragEnd={() => {
+                    dragKey.current = null;
+                    sessionTabDrag.key = null;
+                    setDropKey(null);
+                  }}
+                >
+                  <SessionTab
+                    card={card}
+                    selected={key === activeKey}
+                    tabbable={key === activeKey || (!activeKey && index === 0)}
+                    index={index}
+                    onSelect={selectCard}
+                    onClose={closeCard}
+                    onBatchClose={closeBatch}
+                    onKeyDown={onTabKeyDown}
+                    draggableProject={Boolean(groupId)}
+                    count={visibleCards.length}
+                  />
+                </div>
+              </ContextMenuTrigger>
+              <ContextMenuContent className="session-tab-project-menu">
+                <ContextMenuItem onSelect={() => closeCard(card)}>
+                  关闭标签
+                </ContextMenuItem>
+                <ContextMenuSeparator />
+                {batchCloseItems(index, visibleCards.length).map(
+                  ({ action, label, disabled }) => (
+                    <ContextMenuItem
+                      key={action}
+                      disabled={disabled}
+                      onSelect={() => closeBatch(card, action)}
+                    >
+                      {label}
+                    </ContextMenuItem>
+                  ),
+                )}
+                <ContextMenuLabel className="session-tab-close-menu-help">
+                  仅关闭本组标签，后台任务继续运行
+                </ContextMenuLabel>
+              </ContextMenuContent>
+            </ContextMenu>
           );
         })}
         {!activeKey && <span className="session-tab-draft">新聊天</span>}

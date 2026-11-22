@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { delimiter, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 
@@ -352,33 +354,49 @@ test("explicit direct commands bypass interactive user shell startup files", () 
 });
 
 test("launch prefers the resolved copilot binary on PATH for shell sessions", async () => {
-  const preferredCopilotBinary = resolveCopilotBinary();
-  assert.ok(preferredCopilotBinary, "expected a resolvable copilot binary");
-
+  const fixture = mkdtempSync(join(tmpdir(), "pty-copilot-path-"));
+  const preferredDir = join(fixture, "preferred");
+  const fallbackDir = join(fixture, "fallback");
+  const savedPath = process.env.PATH;
+  const savedNvmBin = process.env.NVM_BIN;
+  const savedPlaywrightTest = process.env.PLAYWRIGHT_TEST;
   const registry = new AgentSessionRegistry();
   const runtimeManager = new PtyRuntimeManager(registry);
 
-  const session = runtimeManager.launch({
-    workspaceId: "default",
-    displayName: "copilot-path-preference-test",
-    agentKind: "shell",
-    workingDirectory: process.cwd(),
-    command: "command -v copilot; printf '__DONE__\\n'; exit",
-  });
+  try {
+    for (const directory of [preferredDir, fallbackDir]) {
+      mkdirSync(directory);
+      writeFileSync(join(directory, "copilot"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    }
+    process.env.PATH = [fallbackDir, preferredDir, savedPath].filter(Boolean).join(delimiter);
+    process.env.NVM_BIN = preferredDir;
+    delete process.env.PLAYWRIGHT_TEST;
+    const preferredCopilotBinary = resolveCopilotBinary();
+    assert.ok(preferredCopilotBinary);
+    assert.notEqual(preferredCopilotBinary, join(fallbackDir, "copilot"));
 
-  await waitForExit(registry, session.id);
+    const session = runtimeManager.launch({
+      workspaceId: "default",
+      displayName: "copilot-path-preference-test",
+      agentKind: "shell",
+      workingDirectory: process.cwd(),
+      command: "command -v copilot; printf '__DONE__\\n'; exit",
+    });
+    await waitForExit(registry, session.id);
 
-  const outputText = registry
-    .getDetail(session.id)
-    .outputEntries.map((entry) => entry.text)
-    .join("\n");
-
-  const escapedBinaryPath = preferredCopilotBinary.replace(
-    /[.*+?^${}()|[\]\\]/g,
-    "\\$&",
-  );
-  assert.match(outputText, new RegExp(escapedBinaryPath));
-  assert.match(outputText, /__DONE__/);
+    const output = registry.getDetail(session.id).outputEntries.map((entry) => entry.text).join("\n");
+    assert.ok(output.includes(preferredCopilotBinary), output);
+    assert.match(output, /__DONE__/);
+  } finally {
+    runtimeManager.dispose();
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    if (savedNvmBin === undefined) delete process.env.NVM_BIN;
+    else process.env.NVM_BIN = savedNvmBin;
+    if (savedPlaywrightTest === undefined) delete process.env.PLAYWRIGHT_TEST;
+    else process.env.PLAYWRIGHT_TEST = savedPlaywrightTest;
+    rmSync(fixture, { recursive: true, force: true });
+  }
 });
 
 test("launch does not surface npm config warnings before local Copilot starts", async () => {
@@ -484,39 +502,37 @@ test("launch keeps tmux attach sessions alive when the card is labeled as copilo
 });
 
 test("launch keeps English input working when tmux normalizes periods in the requested name", async () => {
+  const fixture = mkdtempSync(join(tmpdir(), "pty-tmux-dotted-"));
+  const savedSocketDir = process.env.TMUX_TMPDIR;
   const registry = new AgentSessionRegistry();
   const runtimeManager = new PtyRuntimeManager(registry);
-  const requestedSessionName = `pty.tmux-input-${Date.now()}`;
-  const actualSessionName = requestedSessionName.replaceAll(".", "_");
-  const marker = `TMUX_DOTTED_INPUT_${Date.now()}`;
-
-  killTmuxSession(requestedSessionName);
-  killTmuxSession(actualSessionName);
-
-  const session = runtimeManager.launch({
-    workspaceId: "default",
-    displayName: requestedSessionName,
-    agentKind: "shell",
-    command: `tmux new-session -s '${requestedSessionName}' -c '${process.cwd()}'`,
-    workingDirectory: process.cwd(),
-    tmuxSessionName: requestedSessionName,
-  });
+  const requestedSessionName = "pty.tmux-input";
+  const actualSessionName = "pty_tmux-input";
+  const marker = "TMUX_DOTTED_INPUT";
+  process.env.TMUX_TMPDIR = fixture;
 
   try {
+    const session = runtimeManager.launch({
+      workspaceId: "default",
+      displayName: requestedSessionName,
+      agentKind: "shell",
+      command: "tmux -f /dev/null new-session -s pty.tmux-input 'exec /bin/sh'",
+      workingDirectory: process.cwd(),
+      tmuxSessionName: requestedSessionName,
+    });
     assert.equal(session.displayName, requestedSessionName);
     assert.equal(session.transportRef?.tmuxSession, actualSessionName);
     assert.equal(await runtimeManager.waitForTmuxClientReady(session.id), true);
 
-    await runtimeManager.write(session.id, `printf '${marker}\\n'\r`);
-    const output = await waitForTmuxCaptureMatch(
-      actualSessionName,
-      new RegExp(marker),
-    );
+    await runtimeManager.write(session.id, "printf 'TMUX_%s\\n' DOTTED_INPUT\r");
+    const output = await waitForTmuxCaptureMatch(actualSessionName, new RegExp(marker));
     assert.match(output, new RegExp(marker));
   } finally {
-    runtimeManager.kill(session.id);
-    registry.remove(session.id);
+    runtimeManager.dispose();
     killTmuxSession(actualSessionName);
+    if (savedSocketDir === undefined) delete process.env.TMUX_TMPDIR;
+    else process.env.TMUX_TMPDIR = savedSocketDir;
+    rmSync(fixture, { recursive: true, force: true });
   }
 });
 

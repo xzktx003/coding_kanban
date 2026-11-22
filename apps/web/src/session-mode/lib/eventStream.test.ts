@@ -522,3 +522,45 @@ it("wakes a pending backoff once while preserving its read-only resync", () => {
     expect(instances).toHaveLength(2);
   } finally { stop(); visible.mockRestore(); vi.useRealTimers(); }
 });
+
+it("reconnects a silently stalled open stream from the last cursor on return", () => {
+  vi.useFakeTimers();
+  const instances: Source[] = [];
+  class Source {
+    readyState = 1;
+    onopen!: () => void;
+    onmessage!: (event: { data: string }) => void;
+    close = vi.fn();
+    listeners = new Map<string, () => void>();
+    addEventListener(name: string, listener: () => void) {
+      this.listeners.set(name, listener);
+    }
+    constructor(public url: string) { instances.push(this); }
+  }
+  vi.stubGlobal("EventSource", Source);
+  const visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  const stop = openEventStream({ onEvent: vi.fn() });
+  try {
+    instances[0].onopen();
+    instances[0].listeners.get("session-heartbeat")?.();
+    instances[0].onmessage({ data: JSON.stringify({ seq: 42, event: "codex:notification" }) });
+    vi.advanceTimersByTime(20_000);
+    instances[0].listeners.get("session-heartbeat")?.();
+    vi.advanceTimersByTime(30_000);
+    expect(instances).toHaveLength(1);
+    visible.mockReturnValue("visible");
+    window.dispatchEvent(new Event("focus"));
+    expect(instances).toHaveLength(1);
+    visible.mockReturnValue("hidden");
+    vi.advanceTimersByTime(16_000);
+    visible.mockReturnValue("visible");
+    window.dispatchEvent(new Event("focus"));
+    expect(instances).toHaveLength(2);
+    expect(instances[1].url).toContain("since=42");
+    expect(instances[0].close).toHaveBeenCalledOnce();
+  } finally {
+    stop();
+    visible.mockRestore();
+    vi.useRealTimers();
+  }
+});

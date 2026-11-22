@@ -49,6 +49,88 @@ async function selectFirst(page: Page) {
   await expect(tab).toHaveAttribute("aria-selected", "true");
 }
 
+test("slow occupancy and queue reads settle before an archive and a single explicit send", async ({ page }) => {
+  test.setTimeout(45_000);
+  await page.setViewportSize({ width: 393, height: 852 });
+  const fixture = await installSessionUxFixture(page, 2);
+  let accessStarted = 0, queueStarted = 0, accessFinished = false;
+  let archived = false;
+  await page.addInitScript(() => {
+    const observed = { accessTimeout: false, queueUnavailable: false };
+    Object.assign(window, { observedQueueReadFailures: observed });
+    new MutationObserver(() => {
+      observed.accessTimeout ||= Array.from(document.querySelectorAll("[data-codex-access]"))
+        .some((node) => node.textContent.includes("执行占用状态暂时无法确认"));
+      observed.queueUnavailable ||= document.querySelector("[data-queue-read-unavailable]") !== null;
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+  const queued = {
+    id: "native_saved",
+    threadId: "ux-0",
+    text: "原队列内容",
+    images: [],
+    parameters: {},
+    mode: "queue",
+    status: "queued",
+    authority: "native",
+    nativeQueuedSubmissionId: "saved",
+    nativeClientUserMessageId: "saved-client",
+    createdAt: 1,
+    fingerprint: "saved",
+  };
+  await page.route("**/api/session/api/codex/thread/access", async (route) => {
+    if (route.request().postDataJSON()?.threadId !== "ux-0") return route.fallback();
+    if (++accessStarted === 1) {
+      await new Promise((resolve) => setTimeout(resolve, 4507));
+      accessFinished = true;
+    }
+    await route.fulfill({ json: { state: "owned", reason: "", generation: 1 } });
+  });
+  await page.route("**/api/session/followups?threadId=ux-0", async (route) => {
+    const first = ++queueStarted === 1;
+    if (first) await new Promise((resolve) => setTimeout(resolve, 14475));
+    if (archived)
+      await route.fulfill({ status: 409, json: {
+        code: "FOLLOWUP_THREAD_ARCHIVED", error: "会话已归档",
+      } });
+    else await route.fulfill({ json: {
+      revision: 3, authority: "native", paused: null, items: [queued],
+    } });
+  });
+  await page.goto("/?mode=session", { waitUntil: "domcontentloaded" });
+  await editor(page).waitFor();
+  await seedSessionUx(page, 2);
+  await selectFirst(page);
+  await editor(page).fill("保留到明确发送");
+  await expect.poll(() => accessFinished).toBe(true);
+  await expect(page.getByText(/执行占用状态暂时无法确认/)).toHaveCount(0);
+  await expect(page.getByText("原队列内容", { exact: true }).first()).toBeVisible({ timeout: 17_000 });
+  await expect(page.locator("[data-queue-read-unavailable]")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).observedQueueReadFailures))
+    .toEqual({ accessTimeout: false, queueUnavailable: false });
+  await expect(editor(page)).toHaveText("保留到明确发送");
+
+  archived = true;
+  const archive = page.locator("[data-queue-thread-archived]").first();
+  await expect(archive).toBeVisible();
+  const readsAtArchive = queueStarted;
+  await page.waitForTimeout(3300);
+  expect(queueStarted).toBe(readsAtArchive);
+  await expect(page.getByText("原队列内容", { exact: true }).first()).toBeVisible();
+  await expect(editor(page)).toHaveText("保留到明确发送");
+  expect(fixture.calls.filter((call) => call.path.endsWith("/followups/submit"))).toHaveLength(0);
+
+  archived = false;
+  await archive.getByRole("button", { name: "重试读取队列" }).click();
+  await expect(archive).toHaveCount(0);
+  const submitted = () => fixture.calls.filter((call) => call.path.endsWith("/followups/submit"));
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect.poll(() => submitted().length).toBe(1);
+  expect(submitted()[0].body).toMatchObject({ threadId: "ux-0", text: "保留到明确发送" });
+  await expect(editor(page)).toHaveText("");
+  expect(fixture.calls.filter((call) => /\/thread\/(?:resume|unarchive)$/.test(call.path))).toHaveLength(0);
+});
+
 test("a stuck attachment database explains the disabled send and retry preserves the text", async ({
   page,
 }) => {

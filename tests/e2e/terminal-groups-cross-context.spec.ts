@@ -89,8 +89,8 @@ test("two devices merge pending group edits through delayed initialization and o
     offline = false;
     await desktopB.evaluate(() => window.dispatchEvent(new Event("online")));
     await expect.poll(names, { timeout: 15000 }).toEqual(["另一设备创建", "延迟期间创建", "本机第一页创建", "本机另一页创建", "离线创建", "在线创建"].sort());
-    await phone.locator(".mobile-session-picker-trigger").click();
-    await expect(phone.locator(".mobile-session-picker-group-header").filter({ hasText: "离线创建" })).toBeVisible({ timeout: 10000 });
+    await phone.getByRole("button", { name: "打开会话列表", exact: true }).click();
+    await expect(phone.locator(".phone-terminal-group-name").filter({ hasText: "离线创建" })).toBeVisible({ timeout: 10000 });
     expect(forbidden).toEqual([]);
   } finally {
     releaseFirstB();

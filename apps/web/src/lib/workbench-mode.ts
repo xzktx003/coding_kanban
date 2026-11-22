@@ -1,3 +1,5 @@
+import { isMobileWorkbenchLocation } from "./mobile-workbench-route";
+
 export type WorkbenchMode = "terminal" | "session" | "codex" | "chatgpt";
 export const WORKBENCH_MODE_KEY = "coding-kanban-workbench-mode-v1";
 
@@ -33,5 +35,9 @@ export function readWorkbenchMode(): WorkbenchMode {
   } catch {
     /* Storage may be disabled. */
   }
-  return resolveWorkbenchMode(window.location.search, saved);
+  const location = window.location;
+  return resolveWorkbenchMode(
+    location.search,
+    isMobileWorkbenchLocation(location) ? "terminal" : saved,
+  );
 }

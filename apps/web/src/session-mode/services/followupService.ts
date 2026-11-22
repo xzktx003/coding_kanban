@@ -7,7 +7,18 @@ import {
 } from "./sessionSubmissionIdentity";
 export { stableSubmissionId } from "./sessionSubmissionIdentity";
 import { codexRuntimeState } from "@session/utils/codexRuntimeState";
-import { enqueueSessionRead, readWithDeadline } from "./sessionReadQueue";
+import {
+  enqueueSessionRead,
+  promoteSessionRead,
+  readWithDeadline,
+  type SessionReadPriority,
+} from "./sessionReadQueue";
+import { historyReadConsumer } from "./sharedHistoryRead";
+import {
+  captureNativeExecutionScope,
+  isNativeExecutionScopeCurrent,
+  type NativeExecutionScope,
+} from "./nativeTurnExecutionProof";
 import { create } from "zustand";
 import {
   beginDeliveryEcho,
@@ -24,11 +35,12 @@ import type {
   ComposerContext,
   AgentMention,
 } from "@agent-orchestrator/shared";
+import { CODEX_STATE_READ_TIMEOUT_MS, FOLLOWUP_THREAD_ARCHIVED } from "@agent-orchestrator/shared/session-followups";
 import { useCodexStore } from "../components/codex/stores";
 import { assertCodexSendAccess } from "../stores/useCodexAccessStore";
 import { MutationNotStartedError } from "./MutationNotStartedError";
 import { readNativeOperationContext } from "./nativeOperationContext";
-import { captureCodexOperationScope, isCodexOperationScopeCurrent } from "./codexOperationScope";
+import { captureCodexOperationScope, isCodexOperationScopeCurrent, onCodexOperationScopeInvalidated } from "./codexOperationScope";
 import {
   assertCodexThreadInput,
   codexThreadInputState,
@@ -44,11 +56,30 @@ import {
   getJsonWithOptions,
   postJsonWithOptions,
   isExplicitRequestRejection,
+  SessionApiError,
 } from "./apiAdapt/shared";
 export const useFollowupStore = create<{
   threads: Record<string, FollowupThread>;
   errors: Record<string, string | undefined>;
-}>()(() => ({ threads: {}, errors: {} }));
+  archived: Record<string, NativeExecutionScope | undefined>;
+}>()(() => ({ threads: {}, errors: {}, archived: {} }));
+export function isFollowupThreadArchived(id: string) {
+  const scope = useFollowupStore.getState().archived?.[id];
+  return !!scope && isNativeExecutionScopeCurrent(scope);
+}
+
+const pendingQueueReads = new Map<string, {
+  key: string;
+  scope: NativeExecutionScope;
+  controller: AbortController;
+  consume: (signal?: AbortSignal) => Promise<FollowupThread>;
+}>();
+let queueReadSerial = 0;
+const queueScopeChanged = () => new Error("连接目标已切换，旧队列读取已忽略");
+import.meta.hot?.dispose(() => {
+  for (const { controller } of pendingQueueReads.values()) controller.abort();
+  pendingQueueReads.clear();
+});
 export function reconcileReview(id: string, data: FollowupThread) {
   const review = data.review;
   if (!review || review.status === "inProgress") return;
@@ -102,11 +133,6 @@ function accept(id: string, data: FollowupThread) {
   // mounted observer will install the next complete read when it is ready.
   if (data.snapshotComplete === false) {
     reconcileDeliveryEchoes(id, data);
-    useFollowupStore.setState((s) =>
-      s.errors[id] === undefined
-        ? s
-        : { errors: { ...s.errors, [id]: undefined } },
-    );
     return data;
   }
   const current = useFollowupStore.getState().threads[id];
@@ -117,11 +143,12 @@ function accept(id: string, data: FollowupThread) {
   reconcileReview(id, data);
   if (!unchanged) reconcileDeliveryEchoes(id, data);
   useFollowupStore.setState((s) => {
-    const staleError = s.errors[id] !== undefined;
+    const staleError = s.errors[id] !== undefined || s.archived[id] !== undefined;
     if (unchanged && !staleError) return s;
     return {
       threads: unchanged ? s.threads : { ...s.threads, [id]: data },
       errors: staleError ? { ...s.errors, [id]: undefined } : s.errors,
+      archived: s.archived[id] ? { ...s.archived, [id]: undefined } : s.archived,
     };
   });
   return data;
@@ -166,33 +193,90 @@ export async function submissionId(
   return stableSubmissionId(owner, revision, content);
 }
 export const followupService = {
-  async load(id: string, options?: { signal?: AbortSignal }) {
-    const scope = captureCodexOperationScope();
-    try {
-      const data = await enqueueSessionRead(
-        "status",
-        `queue:${JSON.stringify(scope)}:${id}`,
-        () =>
-          readWithDeadline(
-            (signal) =>
-              getJsonWithOptions<FollowupThread>(
-                "/followups?threadId=" + encodeURIComponent(id),
-                { suppressToast: true, signal },
-              ),
-            5000,
-            options?.signal,
-          ),
-      );
-      if (!isCodexOperationScopeCurrent(scope))
-        throw new Error("连接目标已切换，旧队列读取已忽略");
-      return accept(id, data);
-    } catch (e) {
-      if (isCodexOperationScopeCurrent(scope))
-        useFollowupStore.setState((s) => ({
-          errors: { ...s.errors, [id]: String(e) },
-        }));
-      throw e;
+  refreshAfterUnarchive(id: string) {
+    const pending = pendingQueueReads.get(id);
+    const archived = isFollowupThreadArchived(id);
+    if (!archived && (!pending || !isNativeExecutionScopeCurrent(pending.scope))) return;
+    pending?.controller.abort();
+    if (archived)
+      useFollowupStore.setState((state) => ({
+        archived: { ...state.archived, [id]: undefined },
+      }));
+    void followupService.load(id).catch(() => {});
+  },
+  async load(
+    id: string,
+    options?: { signal?: AbortSignal; priority?: SessionReadPriority },
+  ) {
+    options?.signal?.throwIfAborted();
+    const priority = options?.priority ?? "interactive";
+    const existing = pendingQueueReads.get(id);
+    if (existing) {
+      if (!existing.controller.signal.aborted && isNativeExecutionScopeCurrent(existing.scope)) {
+        if (priority === "interactive") promoteSessionRead("status", existing.key);
+        return existing.consume(options?.signal);
+      }
+      existing.controller.abort(queueScopeChanged());
     }
+
+    const scope = captureNativeExecutionScope();
+    const controller = new AbortController();
+    const stopScope = onCodexOperationScopeInvalidated(() =>
+      controller.abort(queueScopeChanged()),
+    );
+    const key = `queue:${++queueReadSerial}:${id}`;
+    const detach = () => {
+      if (pendingQueueReads.get(id)?.controller === controller) pendingQueueReads.delete(id);
+    };
+    const checkScope = () => {
+      controller.signal.throwIfAborted();
+      if (!isNativeExecutionScopeCurrent(scope))
+        throw queueScopeChanged();
+    };
+    const work = enqueueSessionRead(
+      "status",
+      key,
+      () => {
+        checkScope();
+        return readWithDeadline(
+          (signal) => getJsonWithOptions<FollowupThread>(
+            "/followups?threadId=" + encodeURIComponent(id),
+            { suppressToast: true, signal },
+          ),
+          CODEX_STATE_READ_TIMEOUT_MS + 2000,
+          controller.signal,
+        );
+      },
+      controller.signal,
+      priority,
+    ).then((data) => {
+      checkScope();
+      return accept(id, data);
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted && isNativeExecutionScopeCurrent(scope)) {
+        const message = String(error);
+        const archived = error instanceof SessionApiError &&
+          error.status === 409 && error.code === FOLLOWUP_THREAD_ARCHIVED;
+        useFollowupStore.setState((state) => {
+          const previous = state.archived[id];
+          const next = previous && isNativeExecutionScopeCurrent(previous)
+            ? previous
+            : archived ? scope : undefined;
+          if (state.errors[id] === message && previous === next) return state;
+          return {
+            errors: { ...state.errors, [id]: message },
+            archived: previous === next ? state.archived : { ...state.archived, [id]: next },
+          };
+        });
+      }
+      throw error;
+    }).finally(() => {
+      stopScope();
+      detach();
+    });
+    const consume = historyReadConsumer(work, controller, detach);
+    pendingQueueReads.set(id, { key, scope, controller, consume });
+    return consume(options?.signal);
   },
   async submit(
     owner: string,
@@ -208,6 +292,8 @@ export const followupService = {
     settingsCapture?: ReturnType<typeof captureThreadModelSelection>,
   ) {
     const operationScope = captureCodexOperationScope();
+    if (isFollowupThreadArchived(threadId))
+      throw new MutationNotStartedError("会话已归档，恢复后可继续发送。草稿已保留。");
     // Explicit child-native/retry parameters are already captured by their owner.
     // Only ordinary preference-based submissions participate in this local gate.
     const captured = settingsCapture ??

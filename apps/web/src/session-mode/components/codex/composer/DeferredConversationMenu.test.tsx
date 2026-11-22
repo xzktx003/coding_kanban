@@ -1,7 +1,12 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({ epoch: 1, load: vi.fn(), finish: null as (() => void) | null }));
-vi.mock("@session/services/codexOperationScope", () => ({ captureCodexOperationScope: () => ({ revision: state.epoch }), isCodexOperationScopeCurrent: (scope: any) => scope.revision === state.epoch }));
+vi.mock("@session/services/codexOperationScope", () => ({
+  captureCodexOperationScope: () => ({ revision: state.epoch }),
+  isCodexOperationScopeCurrent: (scope: { revision: number }) =>
+    scope.revision === state.epoch,
+  onCodexOperationScopeInvalidated: () => () => {},
+}));
 vi.mock("@session/session-dom", () => ({ isSessionInteractionVisible: () => true, useSessionInteractionVisible: () => true }));
 vi.mock("@session/stores/useInputStore", () => ({ activeDraftOwner: () => "owner" }));
 vi.mock("./ConversationMenu", async () => {

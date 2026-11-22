@@ -37,6 +37,7 @@ import type {
   MarkdownImageInput,
   SshHostsResponse,
   StdinAgentSessionInput,
+  TerminalPointerInput,
   TerminalHistoryDiagnosticsResponse,
   TmuxControlActionResponse,
   UpdateAgentSessionInput,
@@ -212,6 +213,8 @@ export function getAgentTaskDiff(
   );
 }
 
+export class TerminalInputNotWrittenError extends Error {}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
 
@@ -225,7 +228,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   if (!response.ok) {
-    throw new Error(await parseFailedResponseMessage(response));
+    const message = await parseFailedResponseMessage(response);
+    if (response.status === 409 && response.headers.get("x-terminal-input-rejected") === "1") {
+      throw new TerminalInputNotWrittenError(message);
+    }
+    throw new Error(message);
   }
 
   return parseSuccessfulResponse<T>(response);
@@ -358,6 +365,13 @@ export function sendAgentInput(
       body: JSON.stringify(body),
     },
   );
+}
+
+export function sendTerminalPointer(sessionId: string, pointer: TerminalPointerInput): Promise<void> {
+  return request<void>(`/api/agent-sessions/${sessionId}/pointer`, {
+    method: "POST",
+    body: JSON.stringify(pointer),
+  });
 }
 
 export function resizeAgentTerminal(

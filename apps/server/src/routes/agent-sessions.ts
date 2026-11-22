@@ -18,6 +18,7 @@ import {
   type RegisterAgentSessionInput,
   type ScanDirectoryInput,
   type StdinAgentSessionInput,
+  type TerminalPointerInput,
   type UpdateAgentSessionInput,
   type DiscoverTmuxInput,
   type AddDiscoveredTmuxInput,
@@ -30,6 +31,7 @@ import { formatWorkingDirectory, shellQuote } from "@agent-orchestrator/shared";
 import { scanAgentDirectory } from "../services/agent-scanner.js";
 import { AgentSessionRegistry } from "../services/agent-session-registry.js";
 import { AgentSessionInputService } from "../services/agent-session-input-service.js";
+import { TerminalInputNotWrittenError } from "../services/terminal-input-not-written.js";
 import {
   isRemoteAgentSession,
   resolveActiveCodexSessionId,
@@ -161,7 +163,7 @@ function buildTmuxAttachCommand(
 
 interface AgentSessionRoutesOptions {
   registry: AgentSessionRegistry;
-  inputService?: Pick<AgentSessionInputService, "write">;
+  inputService?: Pick<AgentSessionInputService, "write" | "writePointer">;
   processRuntimeManager: LocalProcessRuntimeManager;
   tmuxAdapter: LocalTmuxAdapter;
   localTmuxInputRouter: LocalTmuxInputRouter;
@@ -1066,9 +1068,29 @@ export async function registerAgentSessionRoutes(
         return await inputService.write(request.params.id, request.body.input);
       } catch (error) {
         reply.code(409);
+        if (error instanceof TerminalInputNotWrittenError) {
+          reply.header("x-terminal-input-rejected", "1");
+        }
         return {
           error: error instanceof Error ? error.message : "终端还不能接收输入",
         };
+      }
+    },
+  );
+
+  fastify.post<{ Params: { id: string }; Body: TerminalPointerInput }>(
+    "/api/agent-sessions/:id/pointer",
+    async (request, reply) => {
+      try {
+        await inputService.writePointer(request.params.id, request.body);
+        return reply.code(204).send();
+      } catch (error) {
+        if (error instanceof TerminalInputNotWrittenError) {
+          reply.header("x-terminal-input-rejected", "1");
+        }
+        return reply.code(409).send({
+          error: error instanceof Error ? error.message : "触控结果待确认",
+        });
       }
     },
   );

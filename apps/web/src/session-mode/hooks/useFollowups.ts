@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { emptyFollowupThread } from "@agent-orchestrator/shared/session-followups";
-import { followupService, useFollowupStore } from "../services/followupService";
+import { followupService, isFollowupThreadArchived, useFollowupStore } from "../services/followupService";
+import { onCodexOperationScopeInvalidated } from "../services/codexOperationScope";
 import {
   isAgentInteractionVisible,
   useAgentInteractionVisible,
@@ -30,7 +31,8 @@ function observe(threadId: string): () => void {
       navigator.onLine !== false &&
       isAgentInteractionVisible();
     const load = (explicit = false): Promise<void> => {
-      if (stopped || (!explicit && !visible())) return Promise.resolve();
+      if (stopped || (!explicit && (!visible() || isFollowupThreadArchived(threadId))))
+        return Promise.resolve();
       if (inFlight) return inFlight;
       clearTimeout(timer);
       const request = (async () => {
@@ -44,7 +46,7 @@ function observe(threadId: string): () => void {
           consecutiveFailures += 1;
         } finally {
           inFlight = null;
-          if (!stopped && visible()) {
+          if (!stopped && visible() && !isFollowupThreadArchived(threadId)) {
             const delay = consecutiveFailures
               ? Math.min(
                   POLL_INTERVAL_MS * 2 ** (consecutiveFailures - 1),
@@ -60,13 +62,15 @@ function observe(threadId: string): () => void {
     };
     const wake = () => {
       clearTimeout(timer);
-      if (visible()) void load();
+      if (visible()) void load(true);
     };
+    const stopScope = onCodexOperationScopeInvalidated(wake);
     observer = {
       users: 1,
       retryNow: () => {
         consecutiveFailures = 0;
         clearTimeout(timer);
+        stopScope();
         return load(true);
       },
       stop: () => {
@@ -81,7 +85,7 @@ function observe(threadId: string): () => void {
     window.addEventListener("online", wake);
     window.addEventListener("offline", wake);
     document.addEventListener("visibilitychange", wake);
-    void load();
+    wake();
   }
   const retained = observer;
   let released = false;
@@ -113,8 +117,9 @@ export function useFollowups(threadId: string | null) {
   const error = useFollowupStore((s) =>
     threadId ? s.errors[threadId] : undefined,
   );
+  const archived = useFollowupStore(() => Boolean(threadId && isFollowupThreadArchived(threadId)));
   useEffect(() => {
     if (threadId && visible) return observe(threadId);
   }, [threadId, visible]);
-  return { state, error };
+  return { state, error, ...(archived ? { archived: true } : {}) };
 }

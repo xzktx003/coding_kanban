@@ -1,5 +1,6 @@
 import type { WorkbenchMode } from "./workbench-mode";
 import {
+  hasLegacyMobileLayout,
   isMobileWorkbenchLocation,
   type MobileWorkbenchLocation,
 } from "./mobile-workbench-route";
@@ -47,8 +48,7 @@ export function shouldUsePhoneTerminal({
   coarsePointer?: boolean;
 }): boolean {
   const params = new URLSearchParams(location.search);
-  const layout = params.get("layout");
-  if (layout === "wide" || layout === "narrow") {
+  if (hasLegacyMobileLayout(params)) {
     return true;
   }
   if (params.get("desktop") === "1") {

@@ -13,6 +13,7 @@ vi.mock("./apiAdapt/shared", () => ({
     error instanceof Error && error.message === "rejected",
 }));
 vi.mock("./codexOperationScope", () => ({
+  onCodexOperationScopeInvalidated: () => () => {},
   captureCodexOperationScope: () => ({}),
   isCodexOperationScopeCurrent: api.current,
 }));

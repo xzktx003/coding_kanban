@@ -1,11 +1,12 @@
-import type { RefObject } from "react";
+import { Ellipsis, Hand, History, Menu, PanelLeftClose, Terminal } from "lucide-react";
 import {
   Suspense,
+  useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 
 import {
@@ -14,18 +15,31 @@ import {
 } from "@agent-orchestrator/shared";
 
 import type { AgentCompletionNotificationPermission } from "../lib/agent-completion-notifications";
-import { sendAgentInput } from "../lib/api";
-import { mobileWorkbenchLayoutUrl } from "../lib/mobile-workbench-route";
-import { groupSessions, type SessionGroupState } from "../lib/session-groups";
+import { useMobileTerminalInput } from "../lib/use-mobile-terminal-input";
+import { useMobileTerminalLayout } from "../lib/use-mobile-terminal-layout";
+import type { SessionGroupState } from "../lib/session-groups";
 import { buildTerminalPreviewLines } from "../lib/terminal-preview";
 import { AgentTranscriptDialog } from "./AgentTranscriptDialog";
 import { ChangesPanel } from "./ChangesPanel";
 import { LazyNarrowTerminalView } from "./LazyNarrowTerminalView";
 import { MobileAgentComposer } from "./MobileAgentComposer";
 import { MobileFileBrowser } from "./MobileFileBrowser";
+import {
+  MobileSessionSwitcher,
+  type MobileSessionGroupActions,
+} from "./MobileSessionSwitcher";
 import { MobileTerminalToolbar } from "./MobileTerminalToolbar";
+import { MobileTerminalDialog } from "./MobileTerminalDialog";
+import {
+  TerminalConnectionFeedback,
+  type TerminalConnectionPhase,
+} from "./TerminalConnectionFeedback";
 
 interface MobileWorkbenchPageProps {
+  active?: boolean;
+  modeNavigation?: ReactNode;
+  sessionGroupActions?: MobileSessionGroupActions;
+  sessionGroupsSyncError?: string | null;
   showBrand?: boolean;
   activeSessionId: string | null;
   isLoading: boolean;
@@ -70,12 +84,6 @@ const attentionGroups: MobileAttentionGroupDefinition[] = [
   { id: "ready", label: "可继续", description: "可以继续输入或检查" },
 ];
 
-const sessionPickerGroupOrder: MobileAttentionGroup[] = [
-  "ready",
-  "executing",
-  "response",
-  "review",
-];
 const sessionNameCollator = new Intl.Collator("zh-CN-u-co-pinyin", {
   numeric: true,
   sensitivity: "base",
@@ -136,11 +144,6 @@ export function sortMobileSessionPickerSessions(
   sessions: AgentSessionRecord[],
 ): AgentSessionRecord[] {
   return [...sessions].sort((left, right) => {
-    const groupDifference =
-      sessionPickerGroupOrder.indexOf(getAttentionGroup(left)) -
-      sessionPickerGroupOrder.indexOf(getAttentionGroup(right));
-    if (groupDifference !== 0) return groupDifference;
-
     const nameDifference = sessionNameCollator.compare(
       left.displayName.trim(),
       right.displayName.trim(),
@@ -182,7 +185,7 @@ export function getMobileSessionSummary(session: AgentSessionRecord): string {
   );
 }
 
-function getMobileSessionStateLabel(session: AgentSessionRecord): string {
+export function getMobileSessionStateLabel(session: AgentSessionRecord): string {
   return getAttentionGroup(session) === "review"
     ? "待验收"
     : (stateLabels[session.interactionState] ?? session.interactionState);
@@ -336,125 +339,11 @@ export function MobileAttentionGroupSection({
   );
 }
 
-interface MobileSessionSwitcherProps {
-  activeSession?: AgentSessionRecord;
-  containerRef?: RefObject<HTMLDivElement | null>;
-  onOpenChanges: () => void;
-  onOpenFiles: () => void;
-  onOpenTranscript: () => void;
-  onSelectSession: (session: AgentSessionRecord) => void;
-  onToggle: () => void;
-  open: boolean;
-  sessions: AgentSessionRecord[];
-  sessionGroups?: SessionGroupState;
-}
-
-export function MobileSessionSwitcher({
-  activeSession,
-  containerRef,
-  onOpenChanges,
-  onOpenFiles,
-  onOpenTranscript,
-  onSelectSession,
-  onToggle,
-  open,
-  sessions,
-  sessionGroups = { groups: [], assignments: {}, collapsedGroupIds: [] },
-}: MobileSessionSwitcherProps) {
-  const menuOpen = open && Boolean(activeSession);
-  const groupedSessions = useMemo(
-    () =>
-      sessionGroups.groups.length > 0
-        ? groupSessions(sessions, sessionGroups)
-        : [{ id: "__all__", name: "全部会话", sessions }],
-    [sessionGroups, sessions],
-  );
-
-  return (
-    <div
-      className={`mobile-session-switcher${activeSession ? " mobile-session-switcher--active" : ""}`}
-      ref={containerRef}
-    >
-      <span>当前会话</span>
-      <button
-        aria-controls="mobile-session-picker-list"
-        aria-expanded={menuOpen}
-        aria-haspopup="listbox"
-        className="mobile-session-picker-trigger"
-        disabled={!activeSession}
-        onClick={onToggle}
-        type="button"
-      >
-        <span>{activeSession?.displayName ?? "没有可用会话"}</span>
-        {activeSession && (
-          <small className="mobile-session-picker-state">
-            {getMobileSessionStateLabel(activeSession)}
-          </small>
-        )}
-      </button>
-      <div className="mobile-session-actions">
-        <button
-          className="mobile-transcript-btn"
-          disabled={!activeSession}
-          onClick={onOpenTranscript}
-          type="button"
-        >
-          完整记录
-        </button>
-        <button
-          className="mobile-transcript-btn"
-          disabled={!activeSession}
-          onClick={onOpenChanges}
-          type="button"
-        >
-          变更
-        </button>
-        <button
-          className="mobile-transcript-btn"
-          disabled={!activeSession}
-          onClick={onOpenFiles}
-          type="button"
-        >
-          文件
-        </button>
-      </div>
-      {menuOpen && (
-        <div
-          aria-label="选择终端会话"
-          className="mobile-session-picker-menu"
-          id="mobile-session-picker-list"
-          role="listbox"
-        >
-          {groupedSessions.map((group) => (
-            <div className="mobile-session-picker-group" key={group.id}>
-              <div className="mobile-session-picker-group-header">
-                <span>{group.name}</span>
-                <small>{group.sessions.length}</small>
-              </div>
-              {group.sessions.map((session) => (
-                <button
-                  aria-selected={session.id === activeSession?.id}
-                  key={session.id}
-                  onClick={() => onSelectSession(session)}
-                  role="option"
-                  type="button"
-                >
-                  <span>{session.displayName}</span>
-                  <small>
-                    {stateLabels[session.interactionState] ??
-                      session.interactionState}
-                  </small>
-                </button>
-              ))}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function NarrowMobileWorkbenchPage({
+  active = true,
+  modeNavigation,
+  sessionGroupActions,
+  sessionGroupsSyncError,
   showBrand = true,
   activeSessionId,
   isLoading,
@@ -475,7 +364,18 @@ export function NarrowMobileWorkbenchPage({
   const [transcriptSession, setTranscriptSession] =
     useState<AgentSessionRecord | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
-  const [sessionPickerOpen, setSessionPickerOpen] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [keysOverride, setKeysOverride] = useState<boolean | null>(null);
+  const [touchHistorySessionId, setTouchHistorySessionId] = useState<string | null>(null);
+  const [touchError, setTouchError] = useState<{ sessionId: string; message: string } | null>(null);
+  const [selectionSessionId, setSelectionSessionId] = useState<string | null>(
+    null,
+  );
+  const [terminalStatus, setTerminalStatus] = useState<{
+    sessionId: string;
+    phase: TerminalConnectionPhase;
+    retry: () => void;
+  } | null>(null);
   const [fileBrowserSessionId, setFileBrowserSessionId] = useState<
     string | null
   >(null);
@@ -483,8 +383,8 @@ export function NarrowMobileWorkbenchPage({
   const [collapsedAttentionGroups, setCollapsedAttentionGroups] = useState<
     Set<MobileAttentionGroup>
   >(() => new Set());
-  const sessionSwitcherRef = useRef<HTMLDivElement>(null);
-  const inputQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const switcherButton = useRef<HTMLButtonElement>(null);
+  const scrollOffsets = useRef(new Map<string, number>());
   const [inputActivity, setInputActivity] = useState<{
     sessionId: string;
     revision: number;
@@ -520,8 +420,44 @@ export function NarrowMobileWorkbenchPage({
       visibleSessions,
     ],
   );
-  const activeSessionRef = useRef(activeSession);
-  activeSessionRef.current = activeSession;
+  const mobileLayout = useMobileTerminalLayout(active);
+  const sessionId = activeSession?.id;
+  const phase =
+    terminalStatus?.sessionId === sessionId ? terminalStatus?.phase : undefined;
+  const updateTerminalPhase = useCallback(
+    (phase: TerminalConnectionPhase, retry: () => void) => {
+      if (sessionId) setTerminalStatus({ sessionId, phase, retry });
+    },
+    [sessionId],
+  );
+  const writable =
+    active &&
+    phase === "connected" &&
+    activeSession != null &&
+    activeSession.controlMode !== "observe" &&
+    activeSession.connectionState !== "offline" &&
+    activeSession.interactionState !== "exited" &&
+    (activeSession.sourceType !== "remote-tmux-discovered" ||
+      activeSession.controlMode === "control");
+  const noteInput = (id: string) => {
+    setInputActivity((previous) => ({
+      sessionId: id,
+      revision: (previous?.revision ?? 0) + 1,
+    }));
+  };
+  const tmux = Boolean(
+    activeSession?.transportRef?.tmuxSession &&
+    /^(?:ssh-)?pty:/.test(activeSession.transportRef.runtimeId ?? "") &&
+    activeSession.sourceType !== "remote-tmux-discovered",
+  );
+  const touchControlsTmux = tmux && touchHistorySessionId !== sessionId;
+  const terminalInput = useMobileTerminalInput(
+    sessionId,
+    writable,
+    noteInput,
+    touchControlsTmux,
+  );
+
   const projectGroups = useMemo(() => {
     const groups = new Map<string, AgentSessionRecord[]>();
     for (const session of visibleSessions) {
@@ -552,476 +488,566 @@ export function NarrowMobileWorkbenchPage({
         ? "通知开"
         : "通知关";
 
-  useLayoutEffect(() => {
-    document.documentElement.classList.add("mobile-terminal-route");
-    document.body.classList.add("mobile-terminal-route");
-    document.documentElement.classList.add("narrow-mobile-terminal-route");
-    document.body.classList.add("narrow-mobile-terminal-route");
-    const page = document.querySelector(".narrow-mobile-workbench-page");
-    const nav = document.querySelector(".mobile-primary-nav");
-    const syncNavClearance = () => {
-      if (!(page instanceof HTMLElement) || !(nav instanceof HTMLElement))
-        return;
-      const hidden = window.getComputedStyle(nav).display === "none";
-      const height = hidden ? 0 : Math.ceil(nav.getBoundingClientRect().height);
-      page.style.setProperty("--mobile-nav-clearance", `${height}px`);
-    };
-    const viewport = window.visualViewport;
-    let viewportWidth = window.innerWidth;
-    let fullHeight = window.innerHeight;
-    const syncKeyboardLayout = () => {
-      if (!(page instanceof HTMLElement)) return;
-      const height = Math.min(
-        window.innerHeight,
-        viewport?.height ?? window.innerHeight,
-      );
-      // Keep the expanded height across keyboard animations, including browsers
-      // that resize both viewports. Width changes reset the orientation baseline.
-      if (window.innerWidth !== viewportWidth) {
-        viewportWidth = window.innerWidth;
-        fullHeight = window.innerHeight;
-      }
-      if (!viewport || Math.abs(viewport.scale - 1) < 0.01) {
-        fullHeight = Math.max(fullHeight, height);
-      }
-      const composerFocused =
-        page.querySelector(".mobile-agent-composer-input:focus") !== null;
-      page.toggleAttribute(
-        "data-keyboard-open",
-        composerFocused &&
-          (!viewport || Math.abs(viewport.scale - 1) < 0.01) &&
-          fullHeight - height > 120,
-      );
-      syncNavClearance();
-    };
-    syncKeyboardLayout();
-    page?.addEventListener("focusin", syncKeyboardLayout);
-    page?.addEventListener("focusout", syncKeyboardLayout);
-    window.addEventListener("resize", syncKeyboardLayout);
-    viewport?.addEventListener("resize", syncKeyboardLayout);
-    syncNavClearance();
-    const observer =
-      typeof ResizeObserver === "undefined" || !(nav instanceof HTMLElement)
-        ? null
-        : new ResizeObserver(syncNavClearance);
-    if (nav instanceof HTMLElement) observer?.observe(nav);
-    window.addEventListener("resize", syncNavClearance);
-    return () => {
-      page?.removeEventListener("focusin", syncKeyboardLayout);
-      page?.removeEventListener("focusout", syncKeyboardLayout);
-      window.removeEventListener("resize", syncKeyboardLayout);
-      viewport?.removeEventListener("resize", syncKeyboardLayout);
-      observer?.disconnect();
-      window.removeEventListener("resize", syncNavClearance);
-      if (page instanceof HTMLElement) {
-        page.removeAttribute("data-keyboard-open");
-        page.style.removeProperty("--mobile-nav-clearance");
-      }
-      document.documentElement.classList.remove("mobile-terminal-route");
-      document.body.classList.remove("mobile-terminal-route");
-      document.documentElement.classList.remove("narrow-mobile-terminal-route");
-      document.body.classList.remove("narrow-mobile-terminal-route");
-    };
-  }, []);
-
+  const terminalVisible = view === "session" && !sessionFilesOpen;
+  const sidebarVisible = active && terminalVisible && mobileLayout.sidebarOpen;
+  const docked = sidebarVisible && mobileLayout.layout.dockable;
+  const frame = docked
+    ? mobileLayout.layout.frame
+    : mobileLayout.layout.terminal;
+  const shortcutsOpen = keysOverride ?? mobileLayout.keyboardOpen;
   useEffect(() => {
-    if (!sessionPickerOpen) return;
-
-    const closeOutside = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (target && !sessionSwitcherRef.current?.contains(target)) {
-        setSessionPickerOpen(false);
-      }
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setSessionPickerOpen(false);
-      }
-    };
-
-    document.addEventListener("pointerdown", closeOutside, true);
-    document.addEventListener("keydown", closeOnEscape, true);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside, true);
-      document.removeEventListener("keydown", closeOnEscape, true);
-    };
-  }, [sessionPickerOpen]);
+    if (!mobileLayout.keyboardOpen && keysOverride === false)
+      setKeysOverride(null);
+  }, [keysOverride, mobileLayout.keyboardOpen]);
+  const closeDrawer = mobileLayout.closeDrawer;
+  useEffect(() => {
+    if (active) return;
+    setActionsOpen(false);
+    setChangesOpen(false);
+    setTranscriptSession(null);
+    setSelectionSessionId(null);
+    setTerminalStatus(null);
+  }, [active]);
 
   const openSession = (session: AgentSessionRecord) => {
-    setSessionPickerOpen(false);
+    mobileLayout.closeDrawer();
+    setActionsOpen(false);
     setSessionFilesOpen(false);
+    setSelectionSessionId(null);
+    if (session.id !== sessionId) setTerminalStatus(null);
     setSelectedSessionId(session.id);
     onSwitchSession(session.id);
     setView("session");
-  };
-
-  const navigateToSession = () => {
-    setSessionPickerOpen(false);
-    setSessionFilesOpen(false);
-    if (activeSession) {
-      setSelectedSessionId(activeSession.id);
-      onSwitchSession(activeSession.id);
+    if (
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement.classList.contains("mobile-agent-composer-input")
+    ) {
+      document.activeElement.blur();
     }
-    setView("session");
   };
 
-  const handleSendInput = (input: string): Promise<void> => {
-    const sessionId = activeSessionRef.current?.id;
-    if (!sessionId) return Promise.reject(new Error("没有可用会话"));
-
-    const pending = inputQueueRef.current.then(async () => {
-      await sendAgentInput(sessionId, { input });
-      setInputActivity((previous) => ({
-        sessionId,
-        revision: (previous?.revision ?? 0) + 1,
-      }));
-    });
-    inputQueueRef.current = pending.catch(() => undefined);
-    return pending;
+  const navigate = (destination: MobileWorkbenchView) => {
+    if (destination !== "session" || sessionFilesOpen) setTerminalStatus(null);
+    mobileLayout.closeDrawer();
+    setActionsOpen(false);
+    setSessionFilesOpen(false);
+    setSelectionSessionId(null);
+    setView(destination);
   };
+
+  const sessionList = () => (
+    <MobileSessionSwitcher
+      activeSession={activeSession}
+      actions={sessionGroupActions}
+      getStatusLabel={getMobileSessionStateLabel}
+      isLoading={isLoading}
+      syncError={sessionGroupsSyncError}
+      onSelectSession={openSession}
+      sessions={sessionPickerSortedSessions}
+      sessionGroups={sessionGroups}
+    />
+  );
 
   return (
-    <main className="mobile-workbench-page narrow-mobile-workbench-page">
-      <header className="mobile-workbench-header">
-        <div className="mobile-workbench-mode-switch" aria-label="端切换">
-          <div className="mobile-workbench-title">
-            {showBrand && (
-              <>
-                <img
-                  className="kanban-brand-logo"
-                  src="/houmo-logo.png"
-                  alt="后摩智能 HOUMO.AI"
-                  width={258}
-                  height={56}
-                />
-                <strong>手机端 Coding Kanban</strong>
-              </>
-            )}
-            <span>
-              {activeSession
-                ? `${activeSession.projectName ?? activeSession.hostId ?? "默认工作区"} · ${connectionLabels[activeSession.connectionState] ?? activeSession.connectionState}`
-                : "暂无可用会话"}
-            </span>
-          </div>
-          <div
-            className="mobile-workbench-platform-switch"
-            aria-label="电脑端和手机端切换"
-          >
-            <a
-              className="mobile-workbench-desktop-link"
-              href="/?mode=terminal&desktop=1"
-            >
-              {showBrand ? "电脑端 Coding Kanban" : "电脑端"}
-            </a>
-            <a
-              className="mobile-workbench-mobile-link"
-              href={mobileWorkbenchLayoutUrl(window.location, "narrow")}
-              aria-current="page"
-            >
-              手机端
-            </a>
-          </div>
-          {onToggleAgentCompletionNotifications && (
-            <button
-              className={`mobile-workbench-notification-toggle${agentCompletionNotificationsEnabled ? " mobile-workbench-notification-toggle--active" : ""}`}
-              data-testid="mobile-agent-completion-notification-toggle"
-              disabled={notificationUnsupported || notificationDenied}
-              onClick={onToggleAgentCompletionNotifications}
-              title={
-                notificationUnsupported
-                  ? "当前浏览器不支持系统通知"
-                  : notificationDenied
-                    ? "浏览器已拒绝通知权限，请在浏览器设置中开启"
-                    : "Agent 完成后发送浏览器通知"
-              }
-              type="button"
-            >
-              {notificationStatusLabel}
-            </button>
-          )}
-        </div>
-      </header>
-
-      <section
-        className={`mobile-workbench-content${view === "session" ? " mobile-workbench-content--session" : ""}`}
+    <main
+      className="mobile-workbench-page phone-terminal-page"
+      lang="zh-CN"
+      data-keyboard-open={mobileLayout.keyboardOpen || undefined}
+      ref={mobileLayout.pageRef}
+      style={
+        {
+          "--phone-segment-left": frame ? `${frame.left}px` : "0px",
+          "--phone-segment-top": frame ? `${frame.top}px` : "0px",
+          "--phone-segment-width": frame ? `${frame.width}px` : "100%",
+          "--phone-segment-bottom": frame ? `${frame.bottom}px` : "100vh",
+          "--phone-terminal-segment-left": mobileLayout.layout.terminal
+            ? `${mobileLayout.layout.terminal.left}px`
+            : "0px",
+          "--phone-terminal-segment-width": mobileLayout.layout.terminal
+            ? `${mobileLayout.layout.terminal.width}px`
+            : "100%",
+          "--phone-sidebar-width": `${mobileLayout.layout.sidebarWidth}px`,
+          "--phone-hinge-gap": `${mobileLayout.layout.gap}px`,
+        } as React.CSSProperties
+      }
+    >
+      <div
+        className="phone-terminal-layout"
+        data-docked={docked || undefined}
+        data-segment={Boolean(frame) || undefined}
       >
-        {view === "board" && (
-          <div className="mobile-workspace-view">
-            <div className="mobile-view-heading">
-              <div>
-                <span>ATTENTION QUEUE</span>
-                <h1>手机工作区</h1>
-              </div>
-              <strong>{visibleSessions.length} 个会话</strong>
+        {docked && (
+          <aside aria-label="会话" className="phone-terminal-sidebar">
+            <div className="phone-terminal-panel-header">
+              <strong>会话</strong>
             </div>
-            {isLoading ? (
-              <div className="mobile-workbench-empty">正在加载会话...</div>
-            ) : attentionSortedSessions.length === 0 ? (
-              <div className="mobile-workbench-empty">
-                暂无会话，请到电脑端新建或接入会话。
-              </div>
-            ) : (
-              attentionGroups.map((group) => {
-                const groupSessions = attentionSortedSessions.filter(
-                  (session) => getAttentionGroup(session) === group.id,
-                );
-                if (groupSessions.length === 0) return null;
-                return (
-                  <MobileAttentionGroupSection
-                    collapsed={collapsedAttentionGroups.has(group.id)}
-                    group={group}
-                    key={group.id}
-                    onOpenSession={openSession}
-                    onToggle={() =>
-                      setCollapsedAttentionGroups((current) => {
-                        const next = new Set(current);
-                        if (next.has(group.id)) {
-                          next.delete(group.id);
-                        } else {
-                          next.add(group.id);
-                        }
-                        return next;
-                      })
-                    }
-                    sessions={groupSessions}
-                  />
-                );
-              })
-            )}
-          </div>
+            {sessionList()}
+          </aside>
         )}
-
-        {view === "activity" && (
-          <div className="mobile-workspace-view">
-            <div className="mobile-view-heading">
-              <div>
-                <span>RECENT UPDATES</span>
-                <h1>最近活动</h1>
-              </div>
-            </div>
-            <div className="mobile-activity-list">
-              {activitySortedSessions.map((session) => (
+        <div className="phone-terminal-main">
+          {!sessionFilesOpen && (
+            <header className="phone-terminal-chrome">
+              <div className="phone-terminal-header">
+                {terminalVisible ? (
+                  <button
+                    aria-controls={sidebarVisible ? "mobile-session-picker-list" : undefined}
+                    aria-expanded={sidebarVisible}
+                    aria-label={sidebarVisible ? "收起会话列表" : "打开会话列表"}
+                    className="phone-terminal-icon"
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true });
+                      mobileLayout.toggle();
+                    }}
+                    ref={switcherButton}
+                    type="button"
+                  >
+                    {sidebarVisible ? <PanelLeftClose size={20} aria-hidden /> : <Menu size={20} aria-hidden />}
+                  </button>
+                ) : (
+                  <button
+                    className="phone-terminal-back"
+                    type="button"
+                    onClick={() => navigate("session")}
+                  >
+                    返回终端
+                  </button>
+                )}
+                {modeNavigation}
                 <button
-                  className="mobile-activity-item"
-                  key={session.id}
-                  onClick={() => openSession(session)}
+                  aria-label="更多操作"
+                  className="phone-terminal-icon"
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true });
+                    setActionsOpen(true);
+                  }}
                   type="button"
                 >
-                  <span
-                    className={`mobile-activity-dot mobile-activity-dot--${getAttentionGroup(session)}`}
-                  />
-                  <span>
-                    <strong>{session.displayName}</strong>
-                    <small>{getMobileSessionSummary(session)}</small>
-                  </span>
-                  <time>{formatActivityTime(session)}</time>
+                  <Ellipsis size={21} aria-hidden />
                 </button>
-              ))}
-              {!isLoading && activitySortedSessions.length === 0 && (
-                <div className="mobile-workbench-empty">暂无活动。</div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {view === "projects" && (
-          <div className="mobile-workspace-view">
-            {fileBrowserSession ? (
-              <MobileFileBrowser
-                onBack={() => setFileBrowserSessionId(null)}
-                session={fileBrowserSession}
-              />
-            ) : (
-              <>
-                <div className="mobile-view-heading">
-                  <div>
-                    <span>WORKSPACES</span>
-                    <h1>项目与文件</h1>
+              </div>
+              {terminalVisible && activeSession && (
+                <div className="phone-terminal-context">
+                  <Terminal size={17} aria-hidden />
+                  <div className="phone-terminal-identity">
+                    <strong title={activeSession.displayName}>{activeSession.displayName}</strong>
+                    <span
+                      className="phone-terminal-status"
+                      data-phase={phase}
+                      data-state={
+                        activeSession.hasUnreadCompletion
+                          ? "review"
+                          : activeSession.interactionState
+                      }
+                    >
+                      {phase === "reconnecting" ? "重连中" : getMobileSessionStateLabel(activeSession)}
+                    </span>
                   </div>
-                </div>
-                <div className="mobile-project-list">
-                  {projectGroups.map(([project, projectSessions]) => (
-                    <section className="mobile-project-card" key={project}>
-                      <header>
-                        <div>
-                          <strong>
-                            {projectSessions[0]?.projectName ??
-                              projectSessions[0]?.repositoryRoot ??
-                              projectSessions[0]?.workingDirectory ??
-                              "未归属项目"}
-                          </strong>
-                          <span>
-                            {shortenPath(projectSessions[0]?.workingDirectory)}
-                          </span>
-                        </div>
-                        <div className="mobile-project-card-controls">
-                          <span>{projectSessions.length} 个会话</span>
-                          <button
-                            onClick={() =>
-                              setFileBrowserSessionId(projectSessions[0]!.id)
-                            }
-                            type="button"
-                          >
-                            浏览文件
-                          </button>
-                        </div>
-                      </header>
-                      {projectSessions.map((session) => (
-                        <button
-                          key={session.id}
-                          onClick={() => openSession(session)}
-                          type="button"
-                        >
-                          <span>{session.displayName}</span>
-                          <small>{stateLabels[session.interactionState]}</small>
-                        </button>
-                      ))}
-                    </section>
-                  ))}
-                  {!isLoading && projectGroups.length === 0 && (
-                    <div className="mobile-workbench-empty">
-                      暂无项目或文件入口。
-                    </div>
+                  {tmux && (
+                    <button
+                      aria-label="通过触控操作 tmux"
+                      aria-pressed={touchControlsTmux}
+                      className="phone-terminal-touch-mode"
+                      onClick={() => {
+                        if (!sessionId) return;
+                        setTouchError(null);
+                        setTouchHistorySessionId(touchControlsTmux ? sessionId : null);
+                        if (!touchControlsTmux) noteInput(sessionId);
+                      }}
+                      title={touchControlsTmux ? "切到终端历史滚动" : "切到 tmux 点击和滚动"}
+                      type="button"
+                    >
+                      {touchControlsTmux ? <Hand size={15} aria-hidden /> : <History size={15} aria-hidden />}
+                      {touchControlsTmux ? "操作 tmux" : "翻看历史"}
+                    </button>
                   )}
                 </div>
-              </>
-            )}
-          </div>
-        )}
+              )}
+            </header>
+          )}
 
-        {view === "session" && (
-          <div className="mobile-session-view">
-            {sessionFilesOpen && activeSession ? (
-              <MobileFileBrowser
-                backLabel="返回终端"
-                onBack={() => setSessionFilesOpen(false)}
-                session={activeSession}
-              />
-            ) : (
-              <>
-                <MobileSessionSwitcher
-                  activeSession={activeSession}
-                  containerRef={sessionSwitcherRef}
-                  onOpenChanges={() => {
-                    setSessionPickerOpen(false);
-                    setChangesOpen(true);
-                  }}
-                  onOpenFiles={() => {
-                    setSessionPickerOpen(false);
-                    if (activeSession) setSessionFilesOpen(true);
-                  }}
-                  onOpenTranscript={() => {
-                    setSessionPickerOpen(false);
-                    if (activeSession) setTranscriptSession(activeSession);
-                  }}
-                  onSelectSession={openSession}
-                  onToggle={() => setSessionPickerOpen((current) => !current)}
-                  open={sessionPickerOpen}
-                  sessions={sessionPickerSortedSessions}
-                  sessionGroups={sessionGroups}
-                />
-                <section className="mobile-terminal-surface">
-                  <div className="mobile-terminal-frame">
-                    {isLoading ? (
-                      <div className="grid-empty">
-                        <p>正在加载...</p>
-                      </div>
-                    ) : activeSession ? (
-                      <Suspense
-                        fallback={
-                          <div className="grid-empty">
-                            <p>正在加载终端...</p>
-                          </div>
-                        }
-                      >
-                        <LazyNarrowTerminalView
-                          agentSessionId={activeSession.id}
-                          fontSize={terminalFontSize}
-                          inputEnabled={false}
-                          interactive
-                          mobileTouchMode
-                          scrollToBottomRequest={
-                            inputActivity?.sessionId === activeSession.id
-                              ? inputActivity.revision
-                              : 0
-                          }
-                          onFontSizeChange={onTerminalFontSizeChange}
-                          tmuxMouseReporting={Boolean(
-                            activeSession.transportRef?.tmuxSession,
-                          )}
-                        />
-                      </Suspense>
-                    ) : (
-                      <div className="grid-empty">
-                        <p>没有可用会话。</p>
-                      </div>
-                    )}
+          <section
+            className={`mobile-workbench-content${view === "session" ? " mobile-workbench-content--session" : ""}${terminalVisible ? " phone-terminal-content" : ""}`}
+          >
+            {view === "board" && (
+              <div className="mobile-workspace-view">
+                <div className="mobile-view-heading">
+                  <div>
+                    <h1>手机工作区</h1>
                   </div>
-                </section>
-                <div className="mobile-terminal-controls">
-                  <MobileTerminalToolbar
-                    disabled={!activeSession}
-                    onSendInput={handleSendInput}
-                  />
-                  <MobileAgentComposer
-                    disabled={!activeSession}
-                    onSendInput={handleSendInput}
-                  />
+                  <strong>{visibleSessions.length} 个会话</strong>
                 </div>
-              </>
+                {isLoading ? (
+                  <div className="mobile-workbench-empty">正在加载会话...</div>
+                ) : attentionSortedSessions.length === 0 ? (
+                  <div className="mobile-workbench-empty">
+                    暂无会话，请到电脑端新建或接入会话。
+                  </div>
+                ) : (
+                  attentionGroups.map((group) => {
+                    const groupSessions = attentionSortedSessions.filter(
+                      (session) => getAttentionGroup(session) === group.id,
+                    );
+                    if (groupSessions.length === 0) return null;
+                    return (
+                      <MobileAttentionGroupSection
+                        collapsed={collapsedAttentionGroups.has(group.id)}
+                        group={group}
+                        key={group.id}
+                        onOpenSession={openSession}
+                        onToggle={() =>
+                          setCollapsedAttentionGroups((current) => {
+                            const next = new Set(current);
+                            if (next.has(group.id)) {
+                              next.delete(group.id);
+                            } else {
+                              next.add(group.id);
+                            }
+                            return next;
+                          })
+                        }
+                        sessions={groupSessions}
+                      />
+                    );
+                  })
+                )}
+              </div>
             )}
+
+            {view === "activity" && (
+              <div className="mobile-workspace-view">
+                <div className="mobile-view-heading">
+                  <div>
+                    <h1>最近活动</h1>
+                  </div>
+                </div>
+                <div className="mobile-activity-list">
+                  {activitySortedSessions.map((session) => (
+                    <button
+                      className="mobile-activity-item"
+                      key={session.id}
+                      onClick={() => openSession(session)}
+                      type="button"
+                    >
+                      <span
+                        className={`mobile-activity-dot mobile-activity-dot--${getAttentionGroup(session)}`}
+                      />
+                      <span>
+                        <strong>{session.displayName}</strong>
+                        <small>{getMobileSessionSummary(session)}</small>
+                      </span>
+                      <time>{formatActivityTime(session)}</time>
+                    </button>
+                  ))}
+                  {!isLoading && activitySortedSessions.length === 0 && (
+                    <div className="mobile-workbench-empty">暂无活动。</div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {view === "projects" && (
+              <div className="mobile-workspace-view">
+                {fileBrowserSession ? (
+                  <MobileFileBrowser
+                    onBack={() => setFileBrowserSessionId(null)}
+                    session={fileBrowserSession}
+                  />
+                ) : (
+                  <>
+                    <div className="mobile-view-heading">
+                      <div>
+                        <h1>项目与文件</h1>
+                      </div>
+                    </div>
+                    <div className="mobile-project-list">
+                      {projectGroups.map(([project, projectSessions]) => (
+                        <section className="mobile-project-card" key={project}>
+                          <header>
+                            <div>
+                              <strong>
+                                {projectSessions[0]?.projectName ??
+                                  projectSessions[0]?.repositoryRoot ??
+                                  projectSessions[0]?.workingDirectory ??
+                                  "未归属项目"}
+                              </strong>
+                              <span>
+                                {shortenPath(
+                                  projectSessions[0]?.workingDirectory,
+                                )}
+                              </span>
+                            </div>
+                            <div className="mobile-project-card-controls">
+                              <span>{projectSessions.length} 个会话</span>
+                              <button
+                                onClick={() =>
+                                  setFileBrowserSessionId(
+                                    projectSessions[0]!.id,
+                                  )
+                                }
+                                type="button"
+                              >
+                                浏览文件
+                              </button>
+                            </div>
+                          </header>
+                          {projectSessions.map((session) => (
+                            <button
+                              key={session.id}
+                              onClick={() => openSession(session)}
+                              type="button"
+                            >
+                              <span>{session.displayName}</span>
+                              <small>
+                                {stateLabels[session.interactionState]}
+                              </small>
+                            </button>
+                          ))}
+                        </section>
+                      ))}
+                      {!isLoading && projectGroups.length === 0 && (
+                        <div className="mobile-workbench-empty">
+                          暂无项目或文件入口。
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {view === "session" && (
+              <div className="mobile-session-view">
+                {sessionFilesOpen && activeSession ? (
+                  <MobileFileBrowser
+                    backLabel="返回终端"
+                    onBack={() => setSessionFilesOpen(false)}
+                    session={activeSession}
+                  />
+                ) : (
+                  <>
+                    <section className="mobile-terminal-surface">
+                      <div className="mobile-terminal-frame">
+                        {isLoading ? (
+                          <div className="grid-empty">
+                            <p>正在加载...</p>
+                          </div>
+                        ) : activeSession ? (
+                          <Suspense
+                            fallback={
+                              <div className="grid-empty">
+                                <p>正在加载终端...</p>
+                              </div>
+                            }
+                          >
+                            <LazyNarrowTerminalView
+                              key={activeSession.id}
+                              agentSessionId={activeSession.id}
+                              fontSize={terminalFontSize}
+                              inputEnabled={false}
+                              interactive
+                              suspended={!active}
+                              mobileTouchMode
+                              mobileTmuxTouch={
+                                touchControlsTmux &&
+                                writable &&
+                                !terminalInput.draft.delivery
+                              }
+                              onMobileMouseInput={(input, pressesButton) => {
+                                const id = activeSession.id;
+                                terminalInput.sendPointer(
+                                  input,
+                                  pressesButton,
+                                  (message) =>
+                                    setTouchError(
+                                      message ? { sessionId: id, message } : null,
+                                    ),
+                                );
+                              }}
+                              mobileCopyMode={
+                                selectionSessionId === activeSession.id
+                              }
+                              onEndMobileCopy={() =>
+                                setSelectionSessionId((current) =>
+                                  current === activeSession.id ? null : current,
+                                )
+                              }
+                              onConnectionPhaseChange={updateTerminalPhase}
+                              mobileReadingOffsets={scrollOffsets.current}
+                              scrollToBottomRequest={
+                                inputActivity?.sessionId === activeSession.id
+                                  ? inputActivity.revision
+                                  : 0
+                              }
+                              onFontSizeChange={onTerminalFontSizeChange}
+                              tmuxMouseReporting={Boolean(
+                                activeSession.transportRef?.tmuxSession,
+                              )}
+                            />
+                          </Suspense>
+                        ) : (
+                          <div className="grid-empty">
+                            <p>没有可用会话</p>
+                            {!sidebarVisible && (
+                              <button
+                                className="phone-terminal-back"
+                                onClick={() => switcherButton.current?.click()}
+                                type="button"
+                              >
+                                查看会话列表
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </section>
+                    <div className="mobile-terminal-controls">
+                      {activeSession && phase && phase !== "connected" && (
+                        <TerminalConnectionFeedback
+                          phase={phase}
+                          onRetry={() => terminalStatus?.retry()}
+                        />
+                      )}
+                      {activeSession && phase === "connected" && !writable && (
+                        <p
+                          className="phone-terminal-shortcut-error"
+                          role="status"
+                        >
+                          当前终端暂不可写
+                        </p>
+                      )}
+                      {touchError && touchError.sessionId === sessionId && (
+                        <p className="phone-terminal-shortcut-error" role="alert">{touchError.message}</p>
+                      )}
+                      {active && activeSession && (
+                        <MobileTerminalToolbar
+                          key={`keys:${activeSession.id}`}
+                          visible={shortcutsOpen}
+                          disabled={
+                            !writable || Boolean(terminalInput.draft.delivery)
+                          }
+                          canPaste={
+                            writable &&
+                            Boolean(terminalInput.draft.text) &&
+                            !terminalInput.draft.delivery
+                          }
+                          onPaste={() => void terminalInput.send("paste")}
+                          onSelectText={() =>
+                            setSelectionSessionId(activeSession.id)
+                          }
+                          onSendInput={terminalInput.sendControl}
+                        />
+                      )}
+                      <MobileAgentComposer
+                        key={`composer:${sessionId ?? "empty"}`}
+                        input={terminalInput}
+                        hasSession={Boolean(activeSession)}
+                        writable={writable}
+                        shortcutsOpen={shortcutsOpen}
+                        onToggleShortcuts={() =>
+                          setKeysOverride(!shortcutsOpen)
+                        }
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+
+      {sidebarVisible && !docked && (
+        <MobileTerminalDialog drawer title="会话" onClose={closeDrawer}>
+          {sessionList()}
+        </MobileTerminalDialog>
+      )}
+      {active && actionsOpen && (
+        <MobileTerminalDialog
+          title="更多操作"
+          onClose={() => setActionsOpen(false)}
+        >
+          <div
+            className="phone-terminal-sheet-actions"
+            aria-label="当前会话操作"
+            role="group"
+          >
+            <button
+              disabled={!activeSession}
+              onClick={() => {
+                setActionsOpen(false);
+                if (activeSession) setTranscriptSession(activeSession);
+              }}
+              type="button"
+            >
+              完整记录
+            </button>
+            <button
+              disabled={!activeSession}
+              onClick={() => {
+                setActionsOpen(false);
+                setChangesOpen(true);
+              }}
+              type="button"
+            >
+              变更
+            </button>
+            <button
+              disabled={!activeSession}
+              onClick={() => {
+                navigate("session");
+                setTerminalStatus(null);
+                setSessionFilesOpen(true);
+              }}
+              type="button"
+            >
+              文件
+            </button>
           </div>
-        )}
-      </section>
+          <nav
+            className="phone-terminal-sheet-actions"
+            aria-label="手机端主导航"
+          >
+            <button onClick={() => navigate("session")} type="button">
+              当前会话
+            </button>
+            <button onClick={() => navigate("board")} type="button">
+              看板
+            </button>
+            <button onClick={() => navigate("activity")} type="button">
+              活动
+            </button>
+            <button onClick={() => navigate("projects")} type="button">
+              项目/文件
+            </button>
+            <a href="/?mode=terminal&desktop=1">
+              {showBrand ? "电脑端 Coding Kanban" : "电脑端"}
+            </a>
+            {onToggleAgentCompletionNotifications && (
+              <button
+                aria-pressed={agentCompletionNotificationsEnabled}
+                data-testid="mobile-agent-completion-notification-toggle"
+                disabled={notificationUnsupported || notificationDenied}
+                onClick={onToggleAgentCompletionNotifications}
+                type="button"
+              >
+                {notificationStatusLabel}
+              </button>
+            )}
+          </nav>
+          {tmux && (
+            <details className="phone-terminal-touch-help">
+              <summary>tmux 触控说明</summary>
+              <ul>
+                <li>点窗格或底部窗口名切换目标。</li>
+                <li>单指上下滑动滚屏，按住分隔线再拖动可调整窗格。</li>
+                <li>点「操作 tmux」可切到「翻看历史」。双指捏合调整字号。</li>
+              </ul>
+            </details>
+          )}
+        </MobileTerminalDialog>
+      )}
 
-      <nav aria-label="手机端主导航" className="mobile-primary-nav">
-        <button
-          aria-label="看板"
-          className={view === "board" ? "active" : ""}
-          onClick={() => {
-            setSessionPickerOpen(false);
-            setSessionFilesOpen(false);
-            setView("board");
-          }}
-          type="button"
-        >
-          <span>▦</span>看板
-        </button>
-        <button
-          aria-label="活动"
-          className={view === "activity" ? "active" : ""}
-          onClick={() => {
-            setSessionPickerOpen(false);
-            setSessionFilesOpen(false);
-            setView("activity");
-          }}
-          type="button"
-        >
-          <span>◴</span>活动
-        </button>
-        <button
-          aria-label="当前会话"
-          className={view === "session" ? "active" : ""}
-          onClick={navigateToSession}
-          type="button"
-        >
-          <span>⌁</span>当前会话
-        </button>
-        <button
-          aria-label="项目/文件"
-          className={view === "projects" ? "active" : ""}
-          onClick={() => {
-            setSessionPickerOpen(false);
-            setSessionFilesOpen(false);
-            setView("projects");
-          }}
-          type="button"
-        >
-          <span>▤</span>项目/文件
-        </button>
-      </nav>
-
-      {changesOpen && activeSession && (
+      {active && changesOpen && activeSession && (
         <div className="mobile-changes-overlay">
           <ChangesPanel
             compact
@@ -1030,7 +1056,7 @@ export function NarrowMobileWorkbenchPage({
           />
         </div>
       )}
-      {transcriptSession && (
+      {active && transcriptSession && (
         <AgentTranscriptDialog
           key={transcriptSession.id}
           agentSessionId={transcriptSession.id}

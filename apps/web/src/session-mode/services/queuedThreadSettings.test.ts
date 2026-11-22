@@ -13,6 +13,7 @@ vi.mock("./apiAdapt/shared", () => ({
   isExplicitRequestRejection: () => false,
 }));
 vi.mock("./codexOperationScope", () => ({
+  onCodexOperationScopeInvalidated: () => () => {},
   captureCodexOperationScope: () => ({}),
   isCodexOperationScopeCurrent: () => true,
 }));

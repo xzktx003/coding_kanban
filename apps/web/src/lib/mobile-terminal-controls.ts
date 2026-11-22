@@ -117,31 +117,6 @@ export const MOBILE_TERMINAL_CONTROLS: MobileTerminalControl[] = [
   },
 ];
 
-export type MobileTerminalToolbarItem =
-  | MobileTerminalControlId
-  | "shift"
-  | "help";
-
-export const MOBILE_TERMINAL_TOOLBAR_ORDER: MobileTerminalToolbarItem[] = [
-  "shift",
-  "escape",
-  "interrupt",
-  "ctrl-b",
-  "enter",
-  "tab",
-  "arrow-left",
-  "arrow-up",
-  "arrow-down",
-  "arrow-right",
-  "backspace",
-  "shift-tab",
-  "shift-enter",
-  "ctrl-enter",
-  "ctrl-l",
-  "ctrl-z",
-  "help",
-];
-
 const REPEATABLE_MOBILE_TERMINAL_CONTROLS = new Set<MobileTerminalControlId>([
   "backspace",
   "arrow-up",
@@ -311,4 +286,14 @@ export function getMobileTerminalControlInput(
   return shifted
     ? (SHIFTED_MOBILE_TERMINAL_INPUTS[id] ?? control.input)
     : control.input;
+}
+
+export function getMobileTerminalLetterChord(
+  modifier: "Ctrl" | "Alt",
+  letter: string,
+): string | null {
+  if (!/^[a-z]$/i.test(letter)) return null;
+  return modifier === "Ctrl"
+    ? String.fromCharCode(letter.toUpperCase().charCodeAt(0) - 64)
+    : `\x1b${letter}`;
 }

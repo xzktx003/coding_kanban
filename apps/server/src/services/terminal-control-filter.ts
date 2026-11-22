@@ -1,3 +1,5 @@
+import type { TerminalPointerInput } from "@agent-orchestrator/shared";
+
 const TERMINAL_REPLAY_PATTERNS = [
   /\u001b\[\?[\d;]*[hl]/g,
   /\u001b[=>]/g,
@@ -101,6 +103,55 @@ export function getTerminalProtocolResponses(
 
 export function isTerminalMousePayload(payload: string): boolean {
   return TERMINAL_MOUSE_PAYLOAD_PATTERN.test(payload);
+}
+
+export function isTerminalPointerInput(
+  value: unknown,
+): value is TerminalPointerInput {
+  if (!value || typeof value !== "object") return false;
+  const { input, cols, rows } = value as TerminalPointerInput;
+  if (
+    !Number.isInteger(cols) ||
+    cols < 1 ||
+    cols > 500 ||
+    !Number.isInteger(rows) ||
+    rows < 1 ||
+    rows > 200 ||
+    typeof input !== "string" ||
+    !input ||
+    input.length > 1024
+  )
+    return false;
+
+  const reports = Array.from(
+    input.matchAll(/\x1b\[<(0|32|64|65);(\d+);(\d+)([Mm])/g),
+  );
+  if (
+    !reports.length ||
+    reports.map((report) => report[0]).join("") !== input ||
+    reports.some(
+      ([, , x, y]) =>
+        Number(x) < 1 || Number(x) > cols || Number(y) < 1 || Number(y) > rows,
+    )
+  )
+    return false;
+
+  const first = reports[0]!;
+  const last = reports.at(-1)!;
+  return first[1] === "0"
+    ? reports.length >= 2 &&
+        reports.length <= 26 &&
+        first[4] === "M" &&
+        last[1] === "0" &&
+        last[4] === "m" &&
+        reports
+          .slice(1, -1)
+          .every((report) => report[1] === "32" && report[4] === "M")
+    : reports.length <= 8 &&
+        reports.every(
+          (report) =>
+            (report[1] === "64" || report[1] === "65") && report[4] === "M",
+        );
 }
 
 export function isTerminalFocusPayload(payload: string): boolean {

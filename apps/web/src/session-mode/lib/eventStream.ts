@@ -29,6 +29,37 @@ let paused = false;
 let offline = false;
 let repairReconnectAt = -Infinity;
 let repairTimer: ReturnType<typeof setTimeout> | null = null;
+// The runtime sends keepalives every 15s, including during silent tool runs.
+const heartbeatDeadlineMs = 45_000;
+let lastStreamActivity: number | null = null;
+let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+
+function resetHeartbeat() {
+  if (heartbeatTimer) clearTimeout(heartbeatTimer);
+  heartbeatTimer = null;
+  lastStreamActivity = null;
+}
+
+function heartbeatExpired() {
+  return lastStreamActivity !== null && Date.now() - lastStreamActivity >= heartbeatDeadlineMs;
+}
+
+function recoverStalledStream() {
+  repairReconnectAt = Date.now();
+  requestRepair();
+  connect();
+}
+
+function checkHeartbeat() {
+  heartbeatTimer = null;
+  if (lastStreamActivity === null) return;
+  if (heartbeatExpired()) {
+    if (document.visibilityState !== "hidden") recoverStalledStream();
+    return;
+  }
+  heartbeatTimer = setTimeout(checkHeartbeat, lastStreamActivity + heartbeatDeadlineMs - Date.now());
+}
+
 function requestRepair() {
   if (paused || repairTimer || !subscribers.size) return;
   repairTimer = setTimeout(() => {
@@ -68,6 +99,7 @@ function connect() {
   if (paused || offline || !subscribers.size) return;
   if (timer) clearTimeout(timer);
   timer = null;
+  resetHeartbeat();
   source?.close();
   connected = false;
   beginConnectionCheck("events");
@@ -95,6 +127,7 @@ function connect() {
     connectionCheckFailed("events", new SessionSyncError("response"));
     next.close();
     source = null;
+    resetHeartbeat();
     if (timer) clearTimeout(timer);
     if (repairTimer) clearTimeout(repairTimer);
     timer = null;
@@ -104,6 +137,11 @@ function connect() {
       connectionError:
         "收到的会话数据过大或格式异常，已暂停实时接收以保护页面。任务状态待核对。",
     });
+  });
+  next.addEventListener?.("session-heartbeat", () => {
+    if (source !== next) return;
+    lastStreamActivity = Date.now();
+    if (heartbeatTimer === null) heartbeatTimer = setTimeout(checkHeartbeat, heartbeatDeadlineMs);
   });
   next.onmessage = (event) => {
     if (source !== next) return;
@@ -117,6 +155,7 @@ function connect() {
         requestRepair();
         return;
       }
+      if (lastStreamActivity !== null) lastStreamActivity = Date.now();
       const snapshot =
         envelope.event === "codex/user-input-snapshot" ||
         envelope.event === "codex/pending-requests-snapshot";
@@ -158,6 +197,7 @@ function connect() {
   next.onerror = () => {
     if (source !== next) return;
     next.close();
+    resetHeartbeat();
     requestRepair();
     connected = false;
     connectionCheckFailed("events", new SessionSyncError("network"));
@@ -179,6 +219,7 @@ function restart() {
   if (repairTimer) clearTimeout(repairTimer);
   timer = null;
   repairTimer = null;
+  resetHeartbeat();
   source?.close();
   source = null;
   connected = false;
@@ -191,6 +232,7 @@ function handleOffline() {
   timer = null;
   if (repairTimer) clearTimeout(repairTimer);
   repairTimer = null;
+  resetHeartbeat();
   source?.close();
   source = null;
   connected = false;
@@ -219,7 +261,11 @@ function handleForeground() {
     navigator.onLine === false
   )
     return;
-  // OPEN and CONNECTING must survive repeated focus/pageshow notifications.
+  if (heartbeatExpired()) {
+    recoverStalledStream();
+    return;
+  }
+  // Healthy OPEN and CONNECTING streams survive focus/pageshow notifications.
   // CLOSED is the native EventSource readyState 2.
   if (source && source.readyState !== 2) return;
   // Preserve a pending read-only repair, but don't let it replace the new stream.
@@ -258,6 +304,7 @@ export function openEventStream(subscriber: Subscriber): () => void {
     window.removeEventListener("focus", handleForeground);
     if (timer) clearTimeout(timer);
     timer = null;
+    resetHeartbeat();
     source?.close();
     source = null;
     sequence = null;

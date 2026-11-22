@@ -214,6 +214,63 @@ it("keeps the last queue snapshot and records an unavailable read error", async 
   expect(useFollowupStore.getState().threads.a).toEqual(lastKnown);
   expect(useFollowupStore.getState().errors.a).toContain("official queue state is unavailable");
 });
+it("keeps waiting for an authoritative queue response at the observed 14.5 second delay", async () => {
+  vi.useFakeTimers();
+  try {
+    const queue = { revision: 8, paused: null, items: [] };
+    api.getJsonWithOptions.mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve(queue), 14475)),
+    );
+    const read = followupService.load("slow");
+    const [result] = await Promise.all([read, vi.advanceTimersByTimeAsync(14475)]);
+    expect(result).toEqual(queue);
+    expect(useFollowupStore.getState().errors.slow).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("a cancelled background consumer cannot fail a visible read of the same queue", async () => {
+  const controller = new AbortController();
+  let finish!: (value: unknown) => void;
+  api.getJsonWithOptions.mockImplementationOnce(
+    (_url, options) => new Promise((resolve, reject) => {
+      finish = resolve;
+      options.signal.addEventListener("abort", () => reject(options.signal.reason));
+    }),
+  );
+  const background = followupService.load("a", { signal: controller.signal });
+  const cancelled = expect(background).rejects.toMatchObject({ name: "AbortError" });
+  const visible = followupService.load("a").catch((error) => error);
+  controller.abort();
+  await cancelled;
+  expect(useFollowupStore.getState().errors.a).toBeUndefined();
+  const current = { revision: 8, paused: null, items: [] };
+  finish(current);
+  await expect(visible).resolves.toEqual(current);
+  expect(api.getJsonWithOptions).toHaveBeenCalledOnce();
+});
+
+it("rechecks the exact archive on unarchive and preserves the last confirmed snapshot while it waits", async () => {
+  const initial = { revision: 3, paused: null, items: [] };
+  api.getJsonWithOptions.mockResolvedValueOnce(initial);
+  await followupService.load("restored");
+  api.getJsonWithOptions.mockRejectedValueOnce(
+    new SessionApiError("native archive", 409, "FOLLOWUP_THREAD_ARCHIVED"),
+  );
+  await expect(followupService.load("restored")).rejects.toThrow("native archive");
+  expect(useFollowupStore.getState().archived.restored).toBeDefined();
+  expect(useFollowupStore.getState().threads.restored).toEqual(initial);
+
+  api.getJsonWithOptions.mockResolvedValueOnce({ revision: 4, paused: null, items: [] });
+  followupService.refreshAfterUnarchive("other");
+  expect(api.getJsonWithOptions).toHaveBeenCalledTimes(2);
+  followupService.refreshAfterUnarchive("restored");
+  await vi.waitFor(() => expect(useFollowupStore.getState().threads.restored.revision).toBe(4));
+  expect(useFollowupStore.getState().errors.restored).toBeUndefined();
+  expect(useFollowupStore.getState().archived.restored).toBeUndefined();
+  expect(api.postJsonWithOptions).not.toHaveBeenCalled();
+});
 it("keeps the message in the draft (no transcript echo) when a rejection arrives", async () => {
   api.postJsonWithOptions.mockImplementationOnce(async (_path, data) => {
     reconcileDeliveryEchoes("a", {

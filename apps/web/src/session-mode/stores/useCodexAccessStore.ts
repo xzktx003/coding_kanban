@@ -6,6 +6,13 @@ import {
 import { SessionApiError } from "@session/services/apiAdapt/shared";
 import { MutationNotStartedError } from "@session/services/MutationNotStartedError";
 import { readWithDeadline } from "@session/services/sessionReadQueue";
+import { CODEX_STATE_READ_TIMEOUT_MS } from "@agent-orchestrator/shared/session-followups";
+import {
+  captureNativeExecutionScope,
+  isNativeExecutionScopeCurrent,
+  type NativeExecutionScope,
+} from "@session/services/nativeTurnExecutionProof";
+import { onCodexOperationScopeInvalidated } from "@session/services/codexOperationScope";
 
 type AccessEntry = {
   access?: CodexAccess;
@@ -16,19 +23,19 @@ export const useCodexAccessStore = create<{
   entries: Record<string, AccessEntry>;
 }>(() => ({ entries: {} }));
 // Freshness is metadata, not observable UI state. Identical polls must not rerender chat.
-const checked = new Map<string, number>();
+const checked = new Map<string, { at: number; scope: NativeExecutionScope }>();
 const pending = new Map<
   string,
-  { promise: Promise<AccessEntry>; controller: AbortController }
+  { promise: Promise<AccessEntry>; controller: AbortController; scope: NativeExecutionScope }
 >();
 let epoch = 0;
-function publish(id: string, next: AccessEntry) {
-  checked.set(id, Date.now());
+function publish(id: string, next: AccessEntry, scope: NativeExecutionScope) {
+  checked.set(id, { at: Date.now(), scope });
   useCodexAccessStore.setState((state) => {
     const entries = { ...state.entries };
     let changed = false;
-    for (const [key, time] of checked) {
-      if (key !== id && Date.now() - time > 60_000 && !pending.has(key)) {
+    for (const [key, stamp] of checked) {
+      if (key !== id && Date.now() - stamp.at > 60_000 && !pending.has(key)) {
         checked.delete(key);
         delete entries[key];
         changed = true;
@@ -57,12 +64,14 @@ function publish(id: string, next: AccessEntry) {
 /** Metadata only: reading this endpoint never resumes or acquires the thread. */
 export function refreshCodexAccess(id: string): Promise<AccessEntry> {
   const existing = pending.get(id);
-  if (existing) return existing.promise;
+  if (existing && isNativeExecutionScopeCurrent(existing.scope)) return existing.promise;
+  existing?.controller.abort();
+  const scope = captureNativeExecutionScope();
   const startedEpoch = epoch;
   const controller = new AbortController();
   const promise = readWithDeadline(
     (signal) => threadAccess(id, false, signal),
-    4000,
+    CODEX_STATE_READ_TIMEOUT_MS + 2000,
     controller.signal,
   )
     .then((access) => {
@@ -113,14 +122,14 @@ export function refreshCodexAccess(id: string): Promise<AccessEntry> {
         : { error: "执行占用状态暂时无法确认，请核对后重试" },
     )
     .then((entry) =>
-      startedEpoch === epoch
-        ? publish(id, entry)
-        : { error: "运行服务已变化，请核对后重试" },
+      startedEpoch === epoch && !controller.signal.aborted && isNativeExecutionScopeCurrent(scope)
+        ? publish(id, entry, scope)
+        : { error: "账号或运行服务已变化，请核对后重试" },
     )
     .finally(() => {
       if (pending.get(id)?.controller === controller) pending.delete(id);
     });
-  pending.set(id, { promise, controller });
+  pending.set(id, { promise, controller, scope });
   return promise;
 }
 export function codexSendBlockReason(entry?: AccessEntry): string | undefined {
@@ -137,10 +146,11 @@ export function codexSendBlockReason(entry?: AccessEntry): string | undefined {
   }
 }
 export async function assertCodexSendAccess(id: string) {
-  const fresh = checked.has(id) && Date.now() - checked.get(id)! < 5000;
-  const entry = fresh
-    ? useCodexAccessStore.getState().entries[id]
-    : await refreshCodexAccess(id);
+  const stamp = checked.get(id);
+  const previous = useCodexAccessStore.getState().entries[id];
+  const fresh = stamp && !previous?.error && Date.now() - stamp.at < 5000 &&
+    isNativeExecutionScopeCurrent(stamp.scope);
+  const entry = fresh ? previous : await refreshCodexAccess(id);
   const reason = codexSendBlockReason(entry);
   if (reason) throw new MutationNotStartedError(reason);
 }
@@ -149,16 +159,19 @@ export function resetCodexAccessCache() {
   for (const { controller } of pending.values()) controller.abort();
   pending.clear();
   checked.clear();
-  useCodexAccessStore.setState({ entries: {} });
+  useCodexAccessStore.setState((state) => Object.keys(state.entries).length ? { entries: {} } : state);
 }
 export function startCodexAccessRuntimeSync() {
   if (typeof window === "undefined") return () => {};
+  const stopScope = onCodexOperationScopeInvalidated(resetCodexAccessCache);
   window.addEventListener("session-runtime-restarted", resetCodexAccessCache);
-  return () =>
+  return () => {
+    stopScope();
     window.removeEventListener(
       "session-runtime-restarted",
       resetCodexAccessCache,
     );
+  };
 }
 if (import.meta.hot)
   import.meta.hot.dispose(() => {

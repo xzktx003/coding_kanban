@@ -221,6 +221,7 @@ export function WorkbenchShell() {
             <TerminalApp
               active={mode === "terminal"}
               embedded
+              onWorkbenchModeChange={select}
               navigation={
                 <div className="workbench-header">
                   <div className="workbench-brand">

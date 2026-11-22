@@ -102,9 +102,16 @@ export function SessionProjectLabel({
             aria-label={`项目详情：${project.label}`}
             title={project.path || "这条会话尚无项目目录"}
             onPointerDown={(event) => {
-              if (draggableTab) event.preventDefault();
+              if (draggableTab && event.button === 0 && !event.ctrlKey)
+                event.preventDefault();
             }}
-            onClick={draggableTab ? () => setOpen(value => !value) : undefined}
+            onClick={
+              draggableTab
+                ? (event) => {
+                    if (!event.ctrlKey) setOpen((value) => !value);
+                  }
+                : undefined
+            }
           >
             <Folder size={11} aria-hidden="true" />
             <span>{project.label}</span>

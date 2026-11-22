@@ -9,6 +9,7 @@ import type {
 import { AgentSessionRegistry } from "./agent-session-registry.js";
 import { resolveLocalWorkingDirectory } from "./resolve-local-working-directory.js";
 import { normalizeStdinPayload } from "./stdin-payload.js";
+import { TerminalInputNotWrittenError } from "./terminal-input-not-written.js";
 
 export class LocalProcessRuntimeManager {
   private readonly processes = new Map<
@@ -92,7 +93,7 @@ export class LocalProcessRuntimeManager {
     const childProcess = this.processes.get(agentSessionId);
 
     if (!childProcess) {
-      throw new Error(
+      throw new TerminalInputNotWrittenError(
         `No local runtime found for agent session: ${agentSessionId}`,
       );
     }

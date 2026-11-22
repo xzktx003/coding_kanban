@@ -7,7 +7,7 @@ import type {
   FollowupAction,
   FollowupSubmit,
 } from "@agent-orchestrator/shared";
-import { validNativeInputMention } from "@agent-orchestrator/shared";
+import { FOLLOWUP_THREAD_ARCHIVED, validNativeInputMention } from "@agent-orchestrator/shared";
 import { composeContextText } from "@agent-orchestrator/shared";
 import {
   CodexFollowups,
@@ -21,6 +21,11 @@ class QueueOwnedElsewhere extends Error {
   readonly statusCode = 409;
   readonly code = "FOLLOWUP_QUEUE_OWNED_ELSEWHERE";
   constructor() { super("消息队列已由另一服务管理；本次消息未入队，草稿已保留"); }
+}
+class FollowupThreadArchived extends Error {
+  constructor() {
+    super("会话已归档，恢复后可读取官方队列。已知消息仍保留。");
+  }
 }
 function followupErrorHandler(error: Error, _request: FastifyRequest, reply: FastifyReply) {
   if (error instanceof QueueOwnedElsewhere)
@@ -407,14 +412,23 @@ export function registerSessionFollowupRoutes(
       });
     });
   }
-  async function upstream(path: string, params?: unknown, expectedScope?: string) {
+  async function upstream(
+    path: string,
+    params?: unknown,
+    expectedScope?: string,
+    signal?: AbortSignal,
+  ) {
     const origin = options.origin();
     if (!origin) throw new FollowupRejected("会话服务尚未连接");
     const response = await fetcher(origin + path, {
       method: params === undefined ? "GET" : "POST",
       headers: { "content-type": "application/json" },
       ...(params === undefined ? {} : { body: JSON.stringify(params) }),
-      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)]),
+      signal: AbortSignal.any([
+        lifetime.signal,
+        AbortSignal.timeout(15000),
+        ...(signal ? [signal] : []),
+      ]),
     });
     // A live runtime predating the public queue route returns Fastify's exact
     // missing-route 404. Retry only that read through the older guarded raw
@@ -425,17 +439,49 @@ export function registerSessionFollowupRoutes(
       expectedScope &&
       /Route POST:\/api\/codex\/thread\/queue\/list not found/.test(await response.clone().text())
     ) {
-      return upstream("/api/internal/codex/guarded-queue", {
+      return upstream(
+        "/api/internal/codex/guarded-queue",
+        { expectedScope, method: "thread/queue/list", params },
         expectedScope,
-        method: "thread/queue/list",
-        params,
-      });
+        signal,
+      );
     }
     if (!response.ok) {
       let error = "请求失败";
       try {
         error = ((await response.json()) as any).error ?? error;
       } catch {}
+      // The native error text is also returned by older runtime builds as HTTP 500.
+      const guarded = params as {
+        method?: string;
+        threadId?: string;
+        params?: { threadId?: string };
+      } | undefined;
+      const queueThreadId = path === "/api/codex/thread/queue/list"
+        ? guarded?.threadId
+        : path === "/api/internal/codex/guarded-queue" && guarded?.method === "thread/queue/list"
+          ? guarded.params?.threadId
+          : undefined;
+      if (
+        response.status === 500 &&
+        queueThreadId &&
+        error === `session ${queueThreadId} is archived. Run \`codex unarchive ${queueThreadId}\` to unarchive it first.`
+      ) {
+        const current = await upstream(
+          "/api/internal/codex/operation-context", undefined, undefined, signal,
+        );
+        if (!expectedScope || current?.scope !== expectedScope)
+          throw Object.assign(new Error("队列的运行范围已变化"), { upstreamStatus: 503 });
+        throw new FollowupThreadArchived();
+      }
+      if (
+        response.status === 500 &&
+        path === "/api/internal/codex/guarded-queue" &&
+        (guarded?.method === "thread/settings/update" || guarded?.method === "thread/queue/add") &&
+        guarded.params?.threadId &&
+        error === `thread not found: ${guarded.params.threadId}`
+      )
+        throw new FollowupRejected(error);
       if (
         response.status >= 500 ||
         (response.status === 404 && path === "/api/internal/codex/operation-context")
@@ -449,7 +495,8 @@ export function registerSessionFollowupRoutes(
     return response.json() as Promise<any>;
   }
   const runtime = options.runtime ?? {
-    context: () => upstream("/api/internal/codex/operation-context"),
+    context: (signal?: AbortSignal) =>
+      upstream("/api/internal/codex/operation-context", undefined, undefined, signal),
     guardedCall: (method: string, params: Record<string, unknown>, expectedScope: string) => {
       if (method === "thread/queue/restore") return upstream("/api/internal/codex/guarded-queue-restore", { expectedScope, ...params });
       if (method === "review/start") return upstream("/api/internal/codex/guarded-review", { expectedScope, ...params });
@@ -527,15 +574,15 @@ export function registerSessionFollowupRoutes(
       try { return await admit(String(params.threadId), () => { entered = true; return runtime.guardedCall!(method, params, expectedScope); }); }
       catch (error) { if (!entered) throw new FollowupRejected(error instanceof Error ? error.message : "会话正在归档"); throw error; }
     } } : {}),
-    call: async (method, params) => {
+    call: async (method, params, read) => {
       if (method === "thread/queue/list" && !options.runtime) {
-        const context = await runtime.context?.();
-        if (typeof context?.scope !== "string" || !context.scope)
+        const scope = read?.expectedScope ?? (await runtime.context?.(read?.signal))?.scope;
+        if (typeof scope !== "string" || !scope)
           throw new Error("官方队列读取缺少当前运行范围");
-        return upstream("/api/codex/thread/queue/list", params, context.scope);
+        return upstream("/api/codex/thread/queue/list", params, scope, read?.signal);
       }
       if (!writeMethods.has(method) || typeof params.threadId !== "string")
-        return runtime.call(method, params);
+        return runtime.call(method, params, read);
       let entered = false;
       try {
         return await admit(params.threadId, () => { entered = true; return runtime.call(method, params); });
@@ -615,11 +662,17 @@ export function registerSessionFollowupRoutes(
     { errorHandler: followupErrorHandler },
     async (request, reply) => {
       const threadId = id(request.query.threadId);
+      reply.header("cache-control", "no-store");
       await ready();
       try {
         return await queue.get(threadId);
       } catch (error) {
-        if (Number((error as { upstreamStatus?: unknown })?.upstreamStatus) >= 500)
+        if (error instanceof FollowupThreadArchived)
+          return reply.code(409).send({ error: error.message, code: FOLLOWUP_THREAD_ARCHIVED });
+        if (
+          Number((error as { upstreamStatus?: unknown })?.upstreamStatus) >= 500 ||
+          (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
+        )
           return reply.code(409).send({
             error: "官方队列状态暂不可用；原队列状态未知，已保留当前显示",
             code: "FOLLOWUP_READ_UNAVAILABLE",

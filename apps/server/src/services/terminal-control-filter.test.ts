@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  isTerminalPointerInput,
   isTerminalControlPayload,
   isTerminalFocusPayload,
   isTerminalPtyControlPayload,
@@ -13,6 +14,19 @@ import {
   sanitizeReplayForTerminal,
   stripTerminalResponsePayload,
 } from "./terminal-control-filter.js";
+
+test("guarded pointer requests only accept complete, bounded SGR gestures inside the claimed grid", () => {
+  const pointer = (input: string) => ({ input, cols: 40, rows: 24 });
+  assert.equal(isTerminalPointerInput(pointer("\x1b[<0;40;24M\x1b[<0;40;24m")), true);
+  assert.equal(isTerminalPointerInput(pointer("\x1b[<0;1;1M\x1b[<32;2;1M\x1b[<0;2;1m")), true);
+  assert.equal(isTerminalPointerInput(pointer("\x1b[<64;2;1M".repeat(8))), true);
+  assert.equal(isTerminalPointerInput(pointer("\x1b[<64;2;1M".repeat(9))), false);
+  assert.equal(isTerminalPointerInput(pointer("\x1b[<0;41;24M\x1b[<0;41;24m")), false);
+  assert.equal(isTerminalPointerInput(pointer("\x1b[<0;2;1M")), false);
+  assert.equal(isTerminalPointerInput(pointer("\x1b[<32;2;1M")), false);
+  assert.equal(isTerminalPointerInput(pointer("\x1b[<64;2;1m")), false);
+  assert.equal(isTerminalPointerInput(pointer("\x1b[<64;2;1Mpwd\r")), false);
+});
 
 test("forward device-attribute responses to the PTY for capability handshakes", () => {
   // Copilot CLI probes the terminal with Primary DA (CSI c); xterm.js

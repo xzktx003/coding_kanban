@@ -5,11 +5,13 @@ import { useAgentCenterStore } from "@session/stores/useAgentCenterStore";
 import { useCodexStore } from "../codex/stores";
 import { useCCStore } from "@session/stores/cc";
 import { useSessionAttentionStore } from "@session/stores/useSessionAttentionStore";
+const batchClose = vi.hoisted(() => vi.fn());
 vi.mock("@session/hooks/useSessionTabs", () => ({
   useSessionTabActions: () => ({
     selectTab: (card: any) =>
       useAgentCenterStore.getState().setCurrentAgentCardId(card.id, card.kind),
     closeTab: (card: any) => useAgentCenterStore.getState().removeCard(card),
+    closeTabs: batchClose,
   }),
 }));
 vi.mock("../common/RenameSessionButton", () => ({
@@ -23,6 +25,7 @@ const cards = [
   { kind: "codex" as const, id: "b", preview: "实验结果", cwd: "/b" },
 ];
 beforeEach(() => {
+  batchClose.mockReset();
   useSessionAttentionStore.setState({ receipts: {} });
   useCodexStore.setState({ threadStatusMap: {}, turnTimingMap: {} });
   useCCStore.setState({ sessionLoadingMap: {}, sessionMessagesMap: {} });
@@ -31,6 +34,25 @@ beforeEach(() => {
     currentAgentCardId: "a",
     currentAgentCardKind: "codex",
   });
+});
+
+it("opens tab management on a background tab without selecting it", () => {
+  render(<SessionTabs />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /实验结果/ }));
+  expect(useAgentCenterStore.getState().currentAgentCardId).toBe("a");
+  fireEvent.click(screen.getByRole("menuitem", { name: "关闭左侧标签" }));
+  expect(batchClose).toHaveBeenCalledExactlyOnceWith([cards[0]], cards[1]);
+});
+
+it("offers batch management in the selected tab's menu", async () => {
+  render(<SessionTabs />);
+  fireEvent.pointerDown(
+    screen.getByRole("button", { name: "标签操作：修复登录" }),
+    { button: 0, ctrlKey: false },
+  );
+  const right = await screen.findByRole("menuitem", { name: "关闭右侧标签" });
+  fireEvent.click(right);
+  expect(batchClose).toHaveBeenCalledExactlyOnceWith([cards[1]], cards[0]);
 });
 
 it.each(["codex", "cc"] as const)(
@@ -160,22 +182,36 @@ it("dragging reorders tabs without changing selection", () => {
   expect(useAgentCenterStore.getState().currentAgentCardId).toBe("a");
 });
 
-it.each(["codex", "cc"] as const)("%s tab displays only its conversation title without an agent prefix", (kind) => {
-  useAgentCenterStore.setState({ cards: [{kind, id: "plain-title", preview: "界面调整"}] });
-  render(<SessionTabs />);
-  const tab = screen.getByRole("tab", {name: "界面调整"});
-  expect(tab.textContent).toBe("界面调整");
-  expect(tab.querySelector(".session-tab-agent")).toBeNull();
-});
+it.each(["codex", "cc"] as const)(
+  "%s tab displays only its conversation title without an agent prefix",
+  (kind) => {
+    useAgentCenterStore.setState({
+      cards: [{ kind, id: "plain-title", preview: "界面调整" }],
+    });
+    render(<SessionTabs />);
+    const tab = screen.getByRole("tab", { name: "界面调整" });
+    expect(tab.textContent).toBe("界面调整");
+    expect(tab.querySelector(".session-tab-agent")).toBeNull();
+  },
+);
 
-it('distinguishes equal titles in different projects without filtering the followed set', () => {
+it("distinguishes equal titles in different projects without filtering the followed set", () => {
   useCodexStore.setState({ threads: [] });
-  useAgentCenterStore.setState({ cards: [
-    { kind: 'codex', id: 'same-one', preview: '同名会话', cwd: '/work/alpha' },
-    { kind: 'codex', id: 'same-two', preview: '同名会话', cwd: '/work/beta' },
-  ], currentAgentCardId: 'same-one', currentAgentCardKind: 'codex' });
+  useAgentCenterStore.setState({
+    cards: [
+      {
+        kind: "codex",
+        id: "same-one",
+        preview: "同名会话",
+        cwd: "/work/alpha",
+      },
+      { kind: "codex", id: "same-two", preview: "同名会话", cwd: "/work/beta" },
+    ],
+    currentAgentCardId: "same-one",
+    currentAgentCardKind: "codex",
+  });
   render(<SessionTabs />);
-  expect(screen.getByRole('tab', { name: '同名会话 · alpha' })).toBeTruthy();
-  expect(screen.getByRole('tab', { name: '同名会话 · beta' })).toBeTruthy();
-  expect(screen.getAllByRole('tab')).toHaveLength(2);
+  expect(screen.getByRole("tab", { name: "同名会话 · alpha" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "同名会话 · beta" })).toBeTruthy();
+  expect(screen.getAllByRole("tab")).toHaveLength(2);
 });

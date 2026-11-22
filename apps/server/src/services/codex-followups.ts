@@ -11,13 +11,17 @@ import {
 import { writeDurableJson } from "./durable-json.js";
 
 export interface FollowupRuntime {
-  context?(): Promise<{ scope: string; namespace: string }>;
+  context?(signal?: AbortSignal): Promise<{ scope: string; namespace: string }>;
   guardedCall?(method: string, params: Record<string, unknown>, expectedScope: string): Promise<any>;
   statuses(ids: string[]): Promise<Record<string, string>>;
   /** Full, read-only history; never resume just to check a completion receipt. */
   readThread?(id: string): Promise<any>;
   syncHolds?(snapshot: { busy: boolean; threadIds: string[] }): Promise<void>;
-  call(method: string, params: Record<string, unknown>): Promise<any>;
+  call(
+    method: string,
+    params: Record<string, unknown>,
+    read?: { expectedScope?: string; signal?: AbortSignal },
+  ): Promise<any>;
 }
 export class FollowupRejected extends Error {}
 const pending = (m: FollowupMessage) =>

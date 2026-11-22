@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({
   history: vi.fn(),
   queue: vi.fn(),
+  archived: vi.fn(),
+  subscribers: [] as { onResync?: () => void }[],
   threads: {} as Record<string, any>,
 }));
 vi.mock("./apiAdapt/cc", () => ({
@@ -20,9 +22,15 @@ vi.mock("./apiAdapt/cc", () => ({
 }));
 vi.mock("./followupService", () => ({
   followupService: { load: api.queue },
+  isFollowupThreadArchived: api.archived,
   useFollowupStore: { getState: () => ({ threads: api.threads }) },
 }));
-vi.mock("../lib/eventStream", () => ({ openEventStream: () => () => {} }));
+vi.mock("../lib/eventStream", () => ({
+  openEventStream: (subscriber: { onResync?: () => void }) => {
+    api.subscribers.push(subscriber);
+    return () => {};
+  },
+}));
 import { useCCStore } from "../stores/cc";
 import { useAgentCenterStore } from "../stores/useAgentCenterStore";
 import {
@@ -33,6 +41,8 @@ beforeEach(() => {
   api.threads = {};
   api.history.mockReset().mockResolvedValue([]);
   api.queue.mockReset().mockResolvedValue({});
+  api.archived.mockReset().mockReturnValue(false);
+  api.subscribers.length = 0;
   useCCStore.setState({
     messages: [],
     sessionMessagesMap: {},
@@ -242,6 +252,27 @@ it("idle Codex queues poll every thirty seconds and queued work stays responsive
     expect(api.queue).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1000);
     expect(api.queue).toHaveBeenCalledTimes(3);
+  } finally {
+    stop();
+  }
+});
+
+it("rechecks an archived queue after an event gap may have hidden its restoration", async () => {
+  vi.useFakeTimers();
+  useAgentCenterStore.setState({
+    cards: [{ kind: "codex", id: "archived" }],
+    detachedCard: null,
+  });
+  api.archived.mockReturnValue(true);
+  const stop = startFollowedSessionAuxSync();
+  try {
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(api.queue).not.toHaveBeenCalled();
+    for (const subscriber of api.subscribers) subscriber.onResync?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.queue).toHaveBeenCalledExactlyOnceWith("archived", {
+      signal: expect.any(AbortSignal), priority: "background",
+    });
   } finally {
     stop();
   }

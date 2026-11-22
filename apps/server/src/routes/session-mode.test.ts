@@ -372,7 +372,7 @@ test("session gateway chat SSE projection strips tool bodies before browser deli
     const frames = response.body
       .trim()
       .split("\n\n")
-      .filter((frame) => frame !== ": session-stream")
+      .filter((frame) => frame.startsWith("data: "))
       .map((frame) => JSON.parse(frame.replace(/^data: /, "")));
     assert.equal(frames[0].seq, 1);
     assert.equal(frames[0].payload.params.delta, undefined);
@@ -423,6 +423,7 @@ test("session gateway chat SSE sends each frame before the upstream closes", asy
         new ReadableStream({
           async start(controller) {
             controller.enqueue(Buffer.from("data: {\"seq\":1,\"event\":\"codex:notification\",\"payload\":{}}\n\n"));
+            controller.enqueue(Buffer.from(": keepalive\n\n"));
             await released;
             controller.close();
           },
@@ -443,9 +444,63 @@ test("session gateway chat SSE sends each frame before the upstream closes", asy
     assert.equal(first.done, false, "SSE should stay open after the first frame");
     assert.ok(first.value);
     assert.match(Buffer.from(first.value).toString(), /: session-stream/);
+    let frames = Buffer.from(first.value).toString();
+    while ((frames.match(/event: session-heartbeat/g)?.length ?? 0) < 2) {
+      const next = await reader.read();
+      assert.equal(next.done, false);
+      frames += Buffer.from(next.value!).toString();
+      assert.doesNotMatch(frames, /: keepalive/);
+    }
+    assert.match(frames, /"seq":1/);
     await reader.cancel();
   } finally {
     release();
+    await app.close();
+  }
+});
+
+test("closing an occupancy read before response headers cancels the gateway request", async () => {
+  const app = Fastify();
+  let markStarted!: () => void;
+  let markAborted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const aborted = new Promise<void>((resolve) => { markAborted = resolve; });
+  const connection = new AbortController();
+  let endUpstream!: () => void;
+  registerSessionModeRoutes(app, {
+    origin: "http://127.0.0.1:9",
+    fetch: async (_url, options) => new Promise<Response>((resolve, reject) => {
+      endUpstream = () => resolve(Response.json({ state: "owned" }));
+      const signal = options!.signal!;
+      signal.addEventListener("abort", () => {
+        markAborted();
+        reject(signal.reason);
+      }, { once: true });
+      markStarted();
+    }),
+  });
+  try {
+    const address = await app.listen({ host: "127.0.0.1", port: 0 });
+    const request = fetch(`${address}/api/session/api/codex/thread/access`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ threadId: "fixture", release: false }),
+      signal: connection.signal,
+    });
+    const closed = assert.rejects(request, { name: "AbortError" });
+    await started;
+    connection.abort();
+    await closed;
+    const deadline = AbortSignal.timeout(1000);
+    await Promise.race([
+      aborted,
+      new Promise((_, reject) =>
+        deadline.addEventListener("abort", () => reject(deadline.reason), { once: true }),
+      ),
+    ]);
+  } finally {
+    connection.abort();
+    endUpstream?.();
     await app.close();
   }
 });

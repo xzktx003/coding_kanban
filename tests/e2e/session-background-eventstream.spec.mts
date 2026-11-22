@@ -12,7 +12,7 @@ const { build } = createRequire(requireWeb.resolve("vite/package.json"))(
 );
 
 /** Exact transport module; isolate URL/diagnostic/store dependencies, never EventSource. */
-async function fixture() {
+async function fixture(withHeartbeat = false) {
   const bundle = await build({
     stdin: {
       contents: `import { openEventStream } from ${JSON.stringify(resolve("apps/web/src/session-mode/lib/eventStream.ts"))};
@@ -64,6 +64,7 @@ async function fixture() {
         "cache-control": "no-cache",
       });
       response.flushHeaders();
+      if (withHeartbeat) response.write("event: session-heartbeat\ndata: {}\n\n");
       streams.add(response);
       request.on("close", () => streams.delete(response));
       return;
@@ -119,6 +120,33 @@ async function fixture() {
     },
   };
 }
+
+test("a silent OPEN stream reconnects in a visible page and continues from its last event", async ({ page }) => {
+  const f = await fixture(true);
+  try {
+    await page.clock.install();
+    await page.goto(f.origin);
+    const state = () => page.evaluate(() => ({
+      opens: (window as any).__backgroundProbe?.opens,
+      last: (window as any).__backgroundProbe?.last,
+    }));
+    await expect.poll(async () => (await state()).opens).toBe(1);
+    await wake(page, "focus");
+    f.send(1);
+    await expect.poll(async () => (await state()).last).toBe(1);
+    await page.clock.fastForward(40_000);
+    expect(await page.evaluate(() => (window as any).__nativeSources[0].readyState)).toBe(1);
+    await page.clock.fastForward(6_000);
+    await expect.poll(async () => (await state()).opens).toBe(2);
+    expect(f.connections()).toHaveLength(2);
+    expect(new URL(f.connections()[1], f.origin).searchParams.get("since")).toBe("1");
+    f.send(2);
+    await expect.poll(async () => (await state()).last).toBe(2);
+  } finally {
+    await page.evaluate(() => (window as any).__backgroundProbe?.stop?.()).catch(() => {});
+    await f.close();
+  }
+});
 
 async function hide(page: import("@playwright/test").Page) {
   await page.evaluate(() => {

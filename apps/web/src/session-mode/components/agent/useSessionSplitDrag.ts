@@ -263,6 +263,7 @@ export function useSessionSplitDrag() {
         !visible ||
         mobile ||
         event.button !== 0 ||
+        event.ctrlKey ||
         event.pointerType === "touch"
       )
         return;

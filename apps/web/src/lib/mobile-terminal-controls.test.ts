@@ -9,7 +9,7 @@ import {
   getMobileTerminalControlInput,
   isMobileTerminalControlRepeatable,
   MOBILE_TERMINAL_HOLD_REPEAT_DELAY_MS,
-  MOBILE_TERMINAL_TOOLBAR_ORDER,
+  getMobileTerminalLetterChord,
   sendMobileComposerFrames,
 } from "./mobile-terminal-controls.js";
 
@@ -83,26 +83,11 @@ describe("mobile terminal controls", () => {
     );
   });
 
-  it("keeps every shortcut in one frequent-first toolbar row", () => {
-    assert.deepEqual(MOBILE_TERMINAL_TOOLBAR_ORDER, [
-      "shift",
-      "escape",
-      "interrupt",
-      "ctrl-b",
-      "enter",
-      "tab",
-      "arrow-left",
-      "arrow-up",
-      "arrow-down",
-      "arrow-right",
-      "backspace",
-      "shift-tab",
-      "shift-enter",
-      "ctrl-enter",
-      "ctrl-l",
-      "ctrl-z",
-      "help",
-    ]);
+  it("sends explicit Ctrl and Alt letter chords and rejects other input", () => {
+    assert.equal(getMobileTerminalLetterChord("Ctrl", "c"), "\x03");
+    assert.equal(getMobileTerminalLetterChord("Alt", "x"), "\x1bx");
+    assert.equal(getMobileTerminalLetterChord("Ctrl", "中文"), null);
+    assert.equal(getMobileTerminalLetterChord("Alt", "xx"), null);
   });
 
   it("limits long-press repeat to cursor movement and backspace", () => {

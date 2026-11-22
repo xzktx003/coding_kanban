@@ -508,6 +508,19 @@
 .session-mode .session-tab-project-menu {
   max-width: min(380px, calc(100vw - 24px));
 }
+.session-mode .session-tab-close-menu-help {
+  max-width: 240px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: normal;
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .session-mode .session-tab-project-menu [data-slot="dropdown-menu-item"],
+  .session-mode .session-tab-project-menu [data-slot="context-menu-item"] {
+    min-height: 44px;
+  }
+}
 .session-mode .session-project-full-path {
   font-size: 12px;
   font-weight: 400;

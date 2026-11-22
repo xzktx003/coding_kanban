@@ -30,6 +30,7 @@ vi.mock("@session/services/codexOperationScope", () => ({
   isCodexOperationScopeCurrent: (scope: { revision: number }) =>
     scope.revision === harness.revision,
   startCodexOperationScopeSync: () => () => {},
+  onCodexOperationScopeInvalidated: () => () => {},
 }));
 const fetcher = vi.fn();
 beforeEach(() => {

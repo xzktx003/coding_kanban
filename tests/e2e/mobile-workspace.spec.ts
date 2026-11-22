@@ -1,10 +1,16 @@
 import { expect, test } from "@playwright/test";
-import { Buffer } from "node:buffer";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 test.use({ ignoreHTTPSErrors: true });
 
+function openActions(page: import("@playwright/test").Page) {
+  return page.getByRole("button", { name: "更多操作", exact: true }).click();
+}
+
 test.describe("Mobile workspace", () => {
-  test("keeps one session picker layer and aligns transcript actions", async ({
+  test("keeps one focusable session drawer and exposes the terminal tools", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -39,14 +45,16 @@ test.describe("Mobile workspace", () => {
       });
     });
     await page.route("**/api/session-groups", (route) =>
-      route.fulfill({ json: {
-        initialized: true,
-        revision: 1,
-        sequence: 0,
-        groups: [{ id: "group-mobile", name: "测试分组" }],
-        assignments: { "session:mobile-alpha": "group-mobile" },
-        collapsedGroupIds: [],
-      } }),
+      route.fulfill({
+        json: {
+          initialized: true,
+          revision: 1,
+          sequence: 0,
+          groups: [{ id: "group-mobile", name: "测试分组" }],
+          assignments: { "session:mobile-alpha": "group-mobile" },
+          collapsedGroupIds: [],
+        },
+      }),
     );
     await page.routeWebSocket("**/ws/agent-sessions", (websocket) => {
       websocket.send(JSON.stringify({ type: "snapshot", payload: snapshot }));
@@ -60,48 +68,46 @@ test.describe("Mobile workspace", () => {
     });
 
     await page.goto("/?view=mobile");
-    await page.getByRole("button", { name: "当前会话", exact: true }).click();
 
-    const picker = page.locator(".mobile-session-picker-trigger");
+    const picker = page.getByRole("button", {
+      name: "打开会话列表",
+      exact: true,
+    });
     for (let attempt = 0; attempt < 3; attempt += 1) {
       await picker.click();
       await expect(
-        page.getByRole("listbox", { name: "选择终端会话" }),
+        page.getByRole("navigation", { name: "选择终端会话" }),
       ).toHaveCount(1);
-      await expect(page.getByRole("option")).toHaveCount(2);
-      for (const option of await page.getByRole("option").all()) {
+      const entries = page.locator(".phone-terminal-session-entry");
+      await expect(entries).toHaveCount(2);
+      for (const option of await entries.all()) {
         expect((await option.boundingBox())?.height).toBeGreaterThanOrEqual(44);
         await expect(option).toHaveCSS("display", "flex");
       }
-      await expect(page.getByRole("option", { selected: true })).toHaveCSS(
-        "background-color",
-        "rgba(246, 178, 107, 0.12)",
+      await expect(entries.filter({ hasText: "Mobile Alpha" })).toHaveAttribute(
+        "aria-current",
+        "true",
       );
       if (attempt === 0) {
         await page.keyboard.press("Tab");
-        await page.getByRole("option").first().focus();
-        await expect(page.getByRole("option").first()).toBeFocused();
-        await expect(page.getByRole("option").first()).toHaveCSS("outline-style", "solid");
+        await entries.first().focus();
+        await expect(entries.first()).toBeFocused();
+        await expect(entries.first()).toHaveCSS(
+          "outline-style",
+          "solid",
+        );
       }
       await page.keyboard.press("Escape");
       await expect(
-        page.getByRole("listbox", { name: "选择终端会话" }),
+        page.getByRole("navigation", { name: "选择终端会话" }),
       ).toHaveCount(0);
     }
 
-    const transcriptBox = await page
-      .getByRole("button", { name: "完整记录" })
-      .boundingBox();
-    const changesBox = await page
-      .getByRole("button", { name: "变更" })
-      .boundingBox();
-    expect(transcriptBox).not.toBeNull();
-    expect(changesBox).not.toBeNull();
-    expect(
-      Math.abs((transcriptBox?.y ?? 0) - (changesBox?.y ?? 0)),
-    ).toBeLessThan(1);
-
-    await page.getByRole("button", { name: "文件", exact: true }).click();
+    await openActions(page);
+    const tools = page.getByRole("dialog", { name: "更多操作" });
+    await expect(tools.getByRole("button", { name: "完整记录" })).toBeVisible();
+    await expect(tools.getByRole("button", { name: "变更" })).toBeVisible();
+    await tools.getByRole("button", { name: "文件", exact: true }).click();
     await expect(
       page.getByRole("region", { name: "手机文件系统" }),
     ).toBeVisible();
@@ -112,100 +118,72 @@ test.describe("Mobile workspace", () => {
 
   test("uploads a file from the mobile system picker and refreshes the directory", async ({
     page,
+    request,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    const modifiedAt = "2026-09-05T08:00:00.000Z";
-    const snapshot = {
-      activeAgentSessionId: "mobile-upload",
-      items: [
-        {
-          id: "mobile-upload",
+    const directory = await mkdtemp(join(tmpdir(), "mobile-upload-e2e-"));
+    let sessionId: string | undefined;
+    try {
+      const workingDirectory = await mkdtemp(join(directory, "destination-"));
+      const uploadSource = await mkdtemp(join(directory, "source-"));
+      const filename = "mobile-note.txt";
+      const content = "mobile upload\n";
+      const source = join(uploadSource, filename);
+      await writeFile(source, content);
+
+      const launch = await request.post("/api/agent-launch/pty", {
+        data: {
           workspaceId: "default",
-          sourceType: "local" as const,
-          agentKind: "codex" as const,
-          displayName: "Mobile Upload",
-          repositoryRoot: "/workspace/upload",
-          workingDirectory: "/workspace/upload",
-          connectionState: "online" as const,
-          interactionState: "idle" as const,
+          displayName: "Mobile Upload E2E",
+          agentKind: "shell",
+          command: "sleep 30",
+          workingDirectory,
         },
-      ],
-      updatedAt: modifiedAt,
-    };
-    let uploaded = false;
-
-    await page.route("**/api/agent-sessions", async (route) => {
-      await route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify(snapshot),
       });
-    });
-    await page.routeWebSocket("**/ws/agent-sessions", (websocket) => {
-      websocket.send(JSON.stringify({ type: "snapshot", payload: snapshot }));
-    });
-    await page.route("**/api/fs/list", async (route) => {
-      await route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify({
-          path: "/workspace/upload",
-          entries: uploaded
-            ? [
-                {
-                  name: "mobile-note.txt",
-                  path: "/workspace/upload/mobile-note.txt",
-                  type: "file",
-                  size: 13,
-                  modifiedAt,
-                  owner: "codex",
-                  permissions: "-rw-r--r--",
-                  isHidden: false,
-                },
-              ]
-            : [],
-        }),
+      expect(launch.ok()).toBeTruthy();
+      const { id } = (await launch.json()) as { id: string };
+      sessionId = id;
+      const focus = await request.post("/api/agent-sessions/focus", {
+        data: { agentSessionId: id },
       });
-    });
-    await page.route("**/api/fs/upload", async (route) => {
-      const requestBody = route.request().postDataBuffer()?.toString("utf8");
-      expect(requestBody).toContain('filename="mobile-note.txt"');
-      expect(requestBody).toContain("mobile upload");
-      uploaded = true;
-      await route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify({
-          uploadedPaths: ["/workspace/upload/mobile-note.txt"],
-        }),
+      expect(focus.ok()).toBeTruthy();
+
+      await page.goto("/?view=mobile");
+      await openActions(page);
+      await page.getByRole("button", { name: "文件", exact: true }).click();
+      const uploadButton = page.getByRole("button", {
+        name: "上传文件到当前目录",
       });
-    });
+      await expect(uploadButton).toBeEnabled();
+      expect((await uploadButton.boundingBox())?.height).toBeGreaterThanOrEqual(
+        44,
+      );
+      const chooser = page.waitForEvent("filechooser");
+      await uploadButton.click();
+      const response = page.waitForResponse(
+        (result) =>
+          new URL(result.url()).pathname === "/api/fs/upload" &&
+          result.request().method() === "POST",
+      );
+      await (await chooser).setFiles(source);
 
-    await page.goto("/?view=mobile");
-    await page.getByRole("button", { name: "当前会话", exact: true }).click();
-    await page.getByRole("button", { name: "文件", exact: true }).click();
-
-    const uploadButton = page.getByRole("button", {
-      name: "上传文件到当前目录",
-    });
-    await expect(uploadButton).toBeVisible();
-    expect((await uploadButton.boundingBox())?.height).toBeGreaterThanOrEqual(
-      44,
-    );
-
-    const fileChooserPromise = page.waitForEvent("filechooser");
-    await uploadButton.click();
-    const fileChooser = await fileChooserPromise;
-    await fileChooser.setFiles({
-      name: "mobile-note.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("mobile upload"),
-    });
-
-    await expect.poll(() => uploaded).toBe(true);
-    await expect(
-      page.locator(".mobile-file-upload-status--success"),
-    ).toContainText("上传完成");
-    await expect(
-      page.locator(".mobile-file-entry", { hasText: "mobile-note.txt" }),
-    ).toBeVisible();
+      expect((await response).status()).toBe(200);
+      expect(await readFile(join(workingDirectory, filename), "utf8")).toBe(
+        content,
+      );
+      await expect(
+        page.locator(".mobile-file-upload-status--success"),
+      ).toContainText("上传完成");
+      await expect(
+        page.locator(".mobile-file-entry", { hasText: filename }),
+      ).toBeVisible();
+    } finally {
+      try {
+        if (sessionId) await request.delete(`/api/agent-sessions/${sessionId}`);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }
   });
 
   test("opens the lightweight board and mounts a terminal only after session navigation", async ({
@@ -238,19 +216,23 @@ test.describe("Mobile workspace", () => {
     });
     await page.goto("/?view=mobile");
 
-    await expect(page.locator(".mobile-session-picker-trigger")).toBeVisible();
     await expect(
-      page.getByRole("navigation", { name: "手机端主导航" }),
+      page.getByRole("button", { name: "打开会话列表", exact: true }),
     ).toBeVisible();
     await expect(page.locator(".mobile-terminal-surface")).toHaveCount(1);
-    await expect(page.locator(".terminal-view")).toHaveCount(0);
+    await expect(page.locator(".terminal-view")).toHaveCount(1);
+    await expect(
+      page.getByRole("navigation", { name: "手机端主导航" }),
+    ).toHaveCount(0);
 
+    await openActions(page);
     await page.getByRole("button", { name: "看板" }).click();
     await expect(
       page.getByRole("heading", { name: "手机工作区" }),
     ).toBeVisible();
     await expect(page.locator(".mobile-terminal-surface")).toHaveCount(0);
 
+    await openActions(page);
     await page.getByRole("button", { name: "当前会话", exact: true }).click();
     await expect(page.locator(".mobile-terminal-surface")).toBeVisible();
     await expect(page.locator(".terminal-view")).toHaveCount(1);
@@ -260,8 +242,14 @@ test.describe("Mobile workspace", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.route("**/api/agent-sessions", (route) =>
+      route.fulfill({
+        json: { items: [], activeAgentSessionId: null },
+      }),
+    );
     await page.goto("/?view=mobile");
 
+    await openActions(page);
     const navigation = page.getByRole("navigation", { name: "手机端主导航" });
     await expect(
       navigation.getByRole("button", { name: "看板" }),
@@ -279,6 +267,7 @@ test.describe("Mobile workspace", () => {
     await navigation.getByRole("button", { name: "活动" }).click();
     await expect(page.getByRole("heading", { name: "最近活动" })).toBeVisible();
 
+    await openActions(page);
     await navigation.getByRole("button", { name: "项目/文件" }).click();
     await expect(
       page.getByRole("heading", { name: "项目与文件" }),
@@ -381,6 +370,7 @@ test.describe("Mobile workspace", () => {
     });
 
     await page.goto("/?view=mobile");
+    await openActions(page);
     await page
       .getByRole("navigation", { name: "手机端主导航" })
       .getByRole("button", { name: "项目/文件" })

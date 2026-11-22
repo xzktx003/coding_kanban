@@ -5,37 +5,18 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import {
+  getMobileSessionStateLabel,
   getMobileSessionSummary,
   MobileAttentionGroupSection,
   MobileSessionCard,
-  MobileSessionSwitcher,
-  MobileWorkbenchPage,
+  NarrowMobileWorkbenchPage,
   sortMobileSessionPickerSessions,
   sortMobileSessionsByAttention,
-} from "./MobileWorkbenchPage.js";
-
-function installDocumentStub() {
-  Object.defineProperty(globalThis, "document", {
-    configurable: true,
-    value: {
-      documentElement: {
-        classList: {
-          add: () => {},
-          remove: () => {},
-        },
-      },
-      body: {
-        classList: {
-          add: () => {},
-          remove: () => {},
-        },
-      },
-    },
-  });
-}
+} from "./NarrowMobileWorkbenchPage.js";
+import { MobileSessionSwitcher } from "./MobileSessionSwitcher.js";
 
 describe("MobileWorkbenchPage", () => {
-  it("uses one in-page session menu and keeps transcript actions on the same row", () => {
+  it("renders a single accessible list with the current session selected", () => {
     const sessions = [
       {
         id: "active",
@@ -60,41 +41,17 @@ describe("MobileWorkbenchPage", () => {
     const markup = renderToStaticMarkup(
       createElement(MobileSessionSwitcher, {
         activeSession: sessions[0],
-        open: true,
+        getStatusLabel: getMobileSessionStateLabel,
         sessions,
-        onOpenChanges: () => {},
-        onOpenFiles: () => {},
-        onOpenTranscript: () => {},
+        sessionGroups: { groups: [], assignments: {}, collapsedGroupIds: [] },
         onSelectSession: () => {},
-        onToggle: () => {},
       }),
     );
 
     assert.doesNotMatch(markup, /<select/);
-    assert.equal((markup.match(/role="listbox"/g) ?? []).length, 1);
-    assert.equal((markup.match(/role="option"/g) ?? []).length, 2);
-    assert.match(markup, /aria-expanded="true"/);
-    assert.match(markup, /mobile-session-switcher--active/);
-    assert.match(markup, /mobile-session-picker-state[^>]*>执行中</);
-    assert.match(
-      markup,
-      /class="mobile-session-actions"[^>]*>.*完整记录.*变更.*文件.*<\/div>/,
-    );
-
-    const css = readFileSync(new URL("../app.css", import.meta.url), "utf8");
-    assert.match(
-      css,
-      /\.mobile-session-actions\s*{[^}]*display:\s*flex;[^}]*white-space:\s*nowrap;/s,
-    );
-    assert.match(css, /\.mobile-transcript-btn\s*{[^}]*min-height:\s*44px;/s);
-    assert.match(
-      css,
-      /\.mobile-session-picker-menu\s*{[^}]*position:\s*absolute;/s,
-    );
-    assert.match(
-      css,
-      /\.mobile-session-switcher\s*{[^}]*grid-template-areas:[^}]*"label trigger"[^}]*"actions actions"/s,
-    );
+    assert.match(markup, /<nav aria-label="选择终端会话"/);
+    assert.equal((markup.match(/class="phone-terminal-session-entry"/g) ?? []).length, 2);
+    assert.match(markup, /aria-current="true"[^>]*>.*Active Codex.*执行中/);
   });
 
   it("groups sessions in the mobile picker when custom groups exist", () => {
@@ -122,7 +79,7 @@ describe("MobileWorkbenchPage", () => {
     const markup = renderToStaticMarkup(
       createElement(MobileSessionSwitcher, {
         activeSession: sessions[0],
-        open: true,
+        getStatusLabel: getMobileSessionStateLabel,
         sessions,
         sessionGroups: {
           groups: [
@@ -135,20 +92,16 @@ describe("MobileWorkbenchPage", () => {
           },
           collapsedGroupIds: [],
         },
-        onOpenChanges: () => {},
-        onOpenFiles: () => {},
-        onOpenTranscript: () => {},
         onSelectSession: () => {},
-        onToggle: () => {},
       }),
     );
 
-    assert.match(markup, /mobile-session-picker-group/);
+    assert.match(markup, /phone-terminal-session-group/);
     assert.match(markup, /后端/);
     assert.match(markup, /前端/);
     assert.match(markup, /Backend Agent/);
     assert.match(markup, /Frontend Agent/);
-    assert.equal((markup.match(/role="option"/g) ?? []).length, 2);
+    assert.equal((markup.match(/class="phone-terminal-session-entry"/g) ?? []).length, 2);
   });
 
   it("presents mobile board sessions as compact terminal cards", () => {
@@ -296,78 +249,9 @@ describe("MobileWorkbenchPage", () => {
     );
   });
 
-  it("lands on the board so a session opens into the fullscreen terminal", () => {
-    installDocumentStub();
-
+  it("opens on the terminal with a compact composer and secondary actions closed", () => {
     const markup = renderToStaticMarkup(
-      createElement(MobileWorkbenchPage, {
-        activeSessionId: "running-session",
-        isLoading: false,
-        sessions: [
-          {
-            id: "running-session",
-            workspaceId: "default",
-            sourceType: "local",
-            agentKind: "codex",
-            displayName: "执行中的任务",
-            connectionState: "online",
-            interactionState: "running",
-            outputPreview: "正在实现功能",
-          },
-          {
-            id: "response-session",
-            workspaceId: "default",
-            sourceType: "local",
-            agentKind: "copilot",
-            displayName: "需要确认的任务",
-            connectionState: "online",
-            interactionState: "awaiting_input",
-            lastAgentMessageSummary: "请选择是否继续",
-          },
-        ],
-        agentCompletionNotificationPermission: "default",
-        onSwitchSession: () => {},
-        onToggleAgentCompletionNotifications: () => {},
-      }),
-    );
-
-    assert.match(markup, /手机端 Coding Kanban/);
-    assert.match(markup, /src="\/houmo-logo.png"/);
-    assert.match(markup, /href="\/\?mode=session"/);
-    assert.match(markup, />会话</);
-    assert.match(markup, /执行中的任务/);
-    assert.match(markup, /手机工作区/);
-    assert.doesNotMatch(markup, /mobile-agent-composer/);
-    assert.doesNotMatch(markup, /mobile-terminal-surface/);
-    assert.match(markup, /aria-label="看板" class="active"/);
-    assert.match(
-      markup,
-      /data-testid="mobile-agent-completion-notification-toggle"/,
-    );
-    assert.match(markup, /通知关/);
-  });
-
-  it("gives the live terminal a bounded flexible viewport on mobile", () => {
-    const css = readFileSync(new URL("../app.css", import.meta.url), "utf8");
-
-    assert.match(
-      css,
-      /\.mobile-workbench-content--session\s*{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*overflow-y:\s*hidden;/s,
-    );
-    assert.match(
-      css,
-      /\.mobile-session-view\s*{[^}]*display:\s*flex;[^}]*flex:\s*1;[^}]*flex-direction:\s*column;[^}]*min-height:\s*0;/s,
-    );
-    assert.match(
-      css,
-      /\.mobile-terminal-surface\s*{[^}]*flex:\s*1;[^}]*min-height:\s*0;/s,
-    );
-  });
-
-  it("keeps terminal controls flush with the software keyboard", () => {
-    installDocumentStub();
-    const markup = renderToStaticMarkup(
-      createElement(MobileWorkbenchPage, {
+      createElement(NarrowMobileWorkbenchPage, {
         activeSessionId: "mobile-session",
         isLoading: false,
         sessions: [
@@ -384,63 +268,11 @@ describe("MobileWorkbenchPage", () => {
         onSwitchSession: () => {},
       }),
     );
-    const css = readFileSync(new URL("../app.css", import.meta.url), "utf8");
-    const pageSource = readFileSync(
-      new URL("./MobileWorkbenchPage.tsx", import.meta.url),
-      "utf8",
-    );
-
-    assert.match(markup, /手机工作区/);
-    assert.match(
-      css,
-      /\.termux-extra-keys\s*{[^}]*display:\s*flex;/s,
-    );
-    assert.match(
-      css,
-      /\.mobile-workbench-page\[data-session-open\]\s+\.mobile-primary-nav\s*{[^}]*display:\s*none;/s,
-    );
-    assert.match(
-      css,
-      /\.mobile-terminal-surface\s*{[^}]*flex:\s*1;[^}]*min-height:\s*0;/s,
-    );
-    assert.match(css, /\.mobile-terminal-ime\s*{[^}]*opacity:\s*0;/s);
-    assert.match(
-      pageSource,
-      /aria-label="输入"/,
-    );
-    assert.doesNotMatch(
-      pageSource,
-      /onPointerDown=\{\(\) => imeRef\.current\?\.focus\(\)\}/,
-    );
-  });
-
-  it("renders the four mobile primary navigation destinations", () => {
-    installDocumentStub();
-
-    const markup = renderToStaticMarkup(
-      createElement(MobileWorkbenchPage, {
-        activeSessionId: "mobile-session",
-        isLoading: false,
-        sessions: [
-          {
-            id: "mobile-session",
-            workspaceId: "default",
-            sourceType: "local",
-            agentKind: "codex",
-            displayName: "Mobile Codex",
-            connectionState: "online",
-            interactionState: "idle",
-          },
-        ],
-        onSwitchSession: () => {},
-      }),
-    );
-
-    assert.match(markup, /aria-label="手机端主导航"/);
-    assert.match(markup, />看板<\/button>/);
-    assert.match(markup, />活动<\/button>/);
-    assert.match(markup, />当前会话<\/button>/);
-    assert.match(markup, />项目\/文件<\/button>/);
+    assert.match(markup, /Mobile Codex/);
+    assert.match(markup, /mobile-terminal-surface/);
+    assert.match(markup, /aria-label="输入文字或命令"/);
+    assert.match(markup, /aria-label="更多操作"/);
+    assert.doesNotMatch(markup, /role="toolbar"|手机端主导航/);
   });
 
   it("sorts response and review sessions ahead of executing and ready sessions", () => {
@@ -490,7 +322,7 @@ describe("MobileWorkbenchPage", () => {
     );
   });
 
-  it("sorts the current-session picker by ready, executing, then session name", () => {
+  it("sorts the session picker by name so activity changes do not move a row", () => {
     const sessions = [
       {
         id: "running-zulu",
@@ -543,30 +375,11 @@ describe("MobileWorkbenchPage", () => {
       sortMobileSessionPickerSessions(sessions).map((session) => session.id),
       [
         "ready-alpha",
-        "ready-zulu",
         "running-alpha",
-        "running-zulu",
         "response",
+        "ready-zulu",
+        "running-zulu",
       ],
     );
-  });
-});
-
-describe("embedded mobile branding", () => {
-  it("keeps the desktop switch without repeating the workbench logo", () => {
-    installDocumentStub();
-    const markup = renderToStaticMarkup(
-      createElement(MobileWorkbenchPage, {
-        showBrand: false,
-        activeSessionId: null,
-        isLoading: false,
-        sessions: [],
-        onSwitchSession: () => {},
-      }),
-    );
-    assert.doesNotMatch(markup, /src="\/houmo-logo.png"/);
-    assert.doesNotMatch(markup, /手机端 Coding Kanban/);
-    assert.match(markup, /mobile-workbench-desktop-link/);
-    assert.match(markup, /href="\/\?mode=session"/);
   });
 });

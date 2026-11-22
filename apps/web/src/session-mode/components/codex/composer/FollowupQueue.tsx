@@ -174,7 +174,7 @@ export function FollowupQueueContent({
   };
 
   const change = async (action: FollowupAction) => {
-    if (!threadId || changing.current || !railPresent) return;
+    if (!threadId || changing.current || !railPresent || snapshot.archived) return;
     const sends = ["resume", "retry", "steer", "migrate", "undo"].includes(
       action.type,
     );
@@ -729,14 +729,17 @@ export function FollowupQueueContent({
       className={`session-followup-queue ${inlineDetails ? "session-queue-detail" : "session-queue-shelf"}`}
       aria-label="消息队列"
     >
-      {snapshot.error && (
+      {(snapshot.error || snapshot.archived) && (
         <div
           className="session-queue-status"
           role="alert"
-          data-queue-read-unavailable=""
+          data-queue-read-unavailable={snapshot.archived ? undefined : ""}
+          data-queue-thread-archived={snapshot.archived ? "" : undefined}
         >
           <span>
-            官方队列状态暂时无法核对。已保留已知内容，不会按空队列处理。
+            {snapshot.archived
+              ? "会话已归档。恢复后可读取官方队列，已知消息仍保留。"
+              : "官方队列状态暂时无法核对。已保留已知内容，不会按空队列处理。"}
           </span>
           <Button
             type="button"
@@ -749,10 +752,15 @@ export function FollowupQueueContent({
           </Button>
         </div>
       )}
-      {(inlineDetails || !expanded) &&
+      {snapshot.archived && visible.map((item) => (
+        <p key={item.id} className="session-followup-text">
+          {queuePreviewText(item)}
+        </p>
+      ))}
+      {!snapshot.archived && (inlineDetails || !expanded) &&
         (items.length > 0 || state.paused) &&
         queueList}
-      {railPresent && expanded && !inlineDetails && (
+      {!snapshot.archived && railPresent && expanded && !inlineDetails && (
         <ComposerSheet
           title={`待发送消息 · ${items.length}`}
           description={
@@ -775,7 +783,7 @@ export function FollowupQueueContent({
           </section>
         </ComposerSheet>
       )}
-      {!compactShelf && !inlineDetails && items.length === 1 && (
+      {!snapshot.archived && !compactShelf && !inlineDetails && items.length === 1 && (
         <button
           type="button"
           className="session-queue-expand"
@@ -784,7 +792,7 @@ export function FollowupQueueContent({
           查看发送配置与上下文 <ChevronDown size={14} />
         </button>
       )}
-      {!compactShelf && !inlineDetails && items.length > 1 && (
+      {!snapshot.archived && !compactShelf && !inlineDetails && items.length > 1 && (
         <button
           type="button"
           className="session-queue-expand"
@@ -801,7 +809,7 @@ export function FollowupQueueContent({
         </button>
       )}
       <Dialog
-        open={railPresent && confirm !== null}
+        open={!snapshot.archived && railPresent && confirm !== null}
         onOpenChange={(open) => {
           if (!open && !busy) setConfirm(null);
         }}
