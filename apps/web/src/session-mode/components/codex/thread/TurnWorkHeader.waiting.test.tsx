@@ -65,7 +65,7 @@ it("explains prolonged silence, without declaring a failure or resending", () =>
     <TurnWorkHeader
       work={running}
       onToggle={() => {}}
-      retryNotice="原生连接正在重试"
+      retryNotice={{ turnId: running.turnId, message: "原生连接正在重试", additionalDetails: null }}
     />,
   );
   expect(screen.queryByText("暂未显示本轮过程或回复")).toBeNull();

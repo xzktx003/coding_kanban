@@ -81,17 +81,17 @@ it("stops hidden timers, resumes from the start time and keeps retry notices vis
   const props = {
     work: running,
     onToggle: () => {},
-    retryNotice: "Reconnecting 1/5",
+    retryNotice: { turnId: running.turnId, message: "Reconnecting 1/5", additionalDetails: null },
   };
   const { rerender, unmount } = render(<TurnWorkHeader {...props} />);
-  expect(screen.getByRole("status").textContent).toContain("Reconnecting 1/5");
+  expect(screen.getByText("Reconnecting 1/5")).toBeTruthy();
   visibility.current = false;
   rerender(<TurnWorkHeader {...props} />);
   expect(vi.getTimerCount()).toBe(0);
   act(() => vi.advanceTimersByTime(65000));
   visibility.current = true;
   rerender(<TurnWorkHeader {...props} />);
-  expect(screen.getByRole("status").textContent).toContain("已处理 1分钟 5秒");
+  expect(screen.getByText("已处理 1分钟 5秒")).toBeTruthy();
   unmount();
   expect(vi.getTimerCount()).toBe(0);
 });

@@ -2,24 +2,31 @@ import { expect, it } from "vitest";
 import {
   nativeErrorMessage,
   nativeErrorParts,
-  nativeRetryIsOverloaded,
 } from "./nativeErrorContent";
+import { nativeRetryReason } from "@session/utils/nativeRetryReason";
 
 it("matches the native 429/overload classification without treating unknown failures as capacity errors", () => {
-  expect(nativeRetryIsOverloaded("serverOverloaded")).toBe(true);
+  expect(nativeRetryReason("serverOverloaded")).toBe("serverOverloaded");
   expect(
-    nativeRetryIsOverloaded({
+    nativeRetryReason({
       responseStreamDisconnected: { httpStatusCode: 429 },
     }),
-  ).toBe(true);
+  ).toBe("serverOverloaded");
   expect(
-    nativeRetryIsOverloaded({
+    nativeRetryReason({
       responseStreamDisconnected: { httpStatusCode: null },
     }),
-  ).toBe(false);
+  ).toBeUndefined();
   expect(
-    nativeRetryIsOverloaded({ responseStreamDisconnected: null } as any),
-  ).toBe(false);
+    nativeRetryReason({ responseStreamDisconnected: null } as any),
+  ).toBeUndefined();
+});
+
+it("recovers the provider reason from native stream details with no HTTP status", () => {
+  const disconnected = { responseStreamDisconnected: { httpStatusCode: null } };
+  expect(nativeRetryReason(disconnected, "Model upstream (429: retry later)")).toBe("serverOverloaded");
+  expect(nativeRetryReason(disconnected, 'upstream status 401: {"code":"token_revoked"}')).toBe("unauthorized");
+  expect(nativeRetryReason(disconnected, "61429 tokens before disconnect")).toBeUndefined();
 });
 
 it.each([

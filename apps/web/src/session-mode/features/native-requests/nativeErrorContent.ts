@@ -1,5 +1,4 @@
 import MarkdownIt from "markdown-it";
-import type { CodexErrorInfo } from "@session/bindings/v2/CodexErrorInfo";
 
 const linkifier = new MarkdownIt({ linkify: true }).linkify;
 type SourceRange = readonly [number, number];
@@ -120,19 +119,4 @@ export function nativeErrorParts(
 export function nativeReconnectProgress(message: string) {
   const match = /^Reconnecting(?:\.\.\.)?\s+(\d+)\/(\d+)$/.exec(message.trim());
   return match ? `${Number(match[1])}/${Number(match[2])}` : null;
-}
-
-export function nativeRetryIsOverloaded(errorInfo?: CodexErrorInfo | null) {
-  const disconnected =
-    typeof errorInfo === "object" &&
-    errorInfo !== null &&
-    "responseStreamDisconnected" in errorInfo
-      ? errorInfo.responseStreamDisconnected
-      : null;
-  return (
-    errorInfo === "serverOverloaded" ||
-    (typeof disconnected === "object" &&
-      disconnected !== null &&
-      disconnected.httpStatusCode === 429)
-  );
 }

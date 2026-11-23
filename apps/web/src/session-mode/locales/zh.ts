@@ -419,7 +419,10 @@ export const zh = {
       openLink: "打开链接",
       selectOption: "请选择一项",
     },
-    nativeErrors: { busyReconnecting: "服务器繁忙，正在重新连接{{progress}}" },
+    nativeErrors: {
+      busyReconnecting: "服务器繁忙，正在重新连接{{progress}}",
+      authReconnecting: "模型服务认证失败，正在重新连接{{progress}}",
+    },
     userInput: {
       title: "问题",
       waiting: "等待你的回答",
@@ -506,6 +509,16 @@ export const zh = {
     workActivity: "工作过程",
     waitingForOutput:
       "暂未显示本轮过程或回复；可能仍在处理，也可能出现连接延迟。",
+    turnStatusCheck: {
+      action: "检查本轮状态",
+      checking: "正在核对本轮状态…",
+      active: "会话服务确认本轮仍在执行。",
+      awaitingApproval: "本轮正在等待审批。",
+      awaitingAnswer: "本轮正在等待你的回答。",
+      syncing: "本轮已结束，正在同步结果…",
+      historyUnavailable: "本轮已结束，结果暂未同步。可以重新检查。",
+      unavailable: "暂时无法确认本轮状态。可以重新检查。",
+    },
     readFiles_other: "读取了 {{count}} 个文件",
     ranCommands_other: "执行了 {{count}} 条命令",
     listedFolders_other: "列出了 {{count}} 个目录",

@@ -402,6 +402,8 @@ export const fr = {
     nativeErrors: {
       busyReconnecting:
         "Le serveur est occupé, reconnexion en cours{{progress}}",
+      authReconnecting:
+        "Échec de l’authentification auprès du fournisseur du modèle, reconnexion en cours{{progress}}",
     },
     userInput: {
       title: "Question",
@@ -482,6 +484,16 @@ export const fr = {
     workActivity: "Activité",
     waitingForOutput:
       "Aucune activité ni réponse n'est encore visible. Le traitement continue peut-être ou la connexion peut être retardée.",
+    turnStatusCheck: {
+      action: "Vérifier l’état du tour",
+      checking: "Vérification de l’état du tour…",
+      active: "Le service confirme que ce tour est toujours en cours.",
+      awaitingApproval: "Ce tour est en attente d’approbation.",
+      awaitingAnswer: "Ce tour attend votre réponse.",
+      syncing: "Le tour a pris fin. Synchronisation du résultat…",
+      historyUnavailable: "Le tour a pris fin. Son résultat est indisponible. Réessayez.",
+      unavailable: "Impossible de vérifier l’état du tour. Réessayez.",
+    },
     readFiles_one: "{{count}} fichier lu",
     readFiles_other: "{{count}} fichiers lus",
     ranCommands_one: "{{count}} commande exécutée",

@@ -14,6 +14,7 @@ it.each([undefined, NaN, Infinity, -1])(
   (durationMs) => {
     const { container } = render(
       <WorkingIndicator
+        threadId="a"
         turnTiming={
           {
             turnId: "t",

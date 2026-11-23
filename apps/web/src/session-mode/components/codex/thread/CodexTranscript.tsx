@@ -44,6 +44,7 @@ import { PermissionsItem } from "../items/PermissionsItem";
 import { RequestUserInputItem } from "../items/RequestUserInputItem";
 import { ScrollToBottomButton } from "../widget/ScrollToBottomButton";
 import { WorkingIndicator } from "../widget/WorkingIndicator";
+import type { TurnRetryNotice } from "../stores/types";
 import { RowStateContext } from "./rowState";
 import { buildThreadRows } from "./threadRows";
 import { groupThreadActivities, type ActivityDisplayRow } from "./activityRows";
@@ -162,7 +163,7 @@ const ThreadMessage = memo(
       row: TranscriptWorkRow,
     ) => readonly HookRunSummary[] | undefined;
     onToggleWork?: (key: string) => void;
-    retryNotice?: string;
+    retryNotice?: TurnRetryNotice;
     hasLiveMessage?: boolean;
   }) {
     const resolvedHookRuns = getHookRuns?.(row) ?? hookRuns;
@@ -1632,6 +1633,7 @@ const CodexTranscript = memo(function CodexTranscript({
               <ApprovalItem currentThreadId={activeThreadId} />
               {!rows.some((row) => row.work?.turnId === turnTiming?.turnId) && (
                 <WorkingIndicator
+                  threadId={activeThreadId}
                   turnTiming={turnTiming}
                   retryNotice={retryNotice}
                   hasLiveMessage={

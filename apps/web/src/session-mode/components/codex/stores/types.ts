@@ -1,5 +1,6 @@
 import type { ServerNotification } from "@session/bindings";
 import type { DeltaEvent } from "./eventUtils";
+import type { NativeRetryReason } from "@session/utils/nativeRetryReason";
 import type {
   Account,
   CommandExecutionStatus,
@@ -22,6 +23,13 @@ export interface TurnTiming {
   durationMs: number | null;
   /** Last known turn status; 'inProgress' while active. */
   status: "inProgress" | "completed" | "interrupted" | "failed";
+}
+
+export interface TurnRetryNotice {
+  turnId: string;
+  message: string;
+  additionalDetails: string | null;
+  reason?: NativeRetryReason;
 }
 
 /** Mutable output for the currently streaming assistant item, separate from retained history. */
@@ -78,8 +86,8 @@ export interface EventsSlice {
   commandStatusMap: Record<string, CommandExecutionStatus>;
   /** Command duration map: itemId -> durationMs, populated on item/completed for commandExecution. */
   commandDurationMap: Record<string, number | null>;
-  /** Latest retryable error message per thread; shown on the working indicator, cleared by the next event. */
-  retryNoticeMap: Record<string, string>;
+  /** Latest in-memory retry notice for a running turn, separate from the transcript. */
+  retryNoticeMap: Record<string, TurnRetryNotice>;
   /** Per-thread token usage from thread/tokenUsage/updated */
   tokenUsageMap: Record<string, ThreadTokenUsage>;
   /** Per-thread goal from thread/goal/updated */

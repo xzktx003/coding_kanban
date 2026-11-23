@@ -23,6 +23,7 @@ import {
   type StreamingTextPreview,
 } from "@session/services/codexTranscriptMemoryBudget";
 import { recordTranscriptTraffic } from "@session/services/sessionMemoryPressure";
+import { nativeRetryReason } from "@session/utils/nativeRetryReason";
 import { appendTranscriptEvent, type DeltaEvent } from "./eventUtils";
 import type { CodexStore, EventsSlice, TurnTiming } from "./types";
 
@@ -116,45 +117,48 @@ function isCurrentTurn(state: CodexStore, threadId: string, turnId: string) {
   );
 }
 
+function boundedRetryText(value: string, limit: number) {
+  return copyTranscriptText(
+    value.length > limit ? value.slice(0, limit - 1) + "…" : value,
+  );
+}
+
 function clearsRetryNotice(
   state: CodexStore,
   threadId: string,
+  turnId: string,
   event: ServerNotification,
 ) {
-  const timing = state.turnTimingMap[threadId];
   if (event.method === "turn/started")
     return (
-      timing?.turnId !== event.params.turn.id &&
-      acceptTurnStart(timing, event.params.turn)
+      turnId !== event.params.turn.id &&
+      acceptTurnStart(state.turnTimingMap[threadId], event.params.turn)
     );
   if (event.method === "turn/completed")
-    return !timing || timing.turnId === event.params.turn.id;
+    return event.params.turn.id === turnId;
   if (event.method === "error")
-    return (
-      !event.params.willRetry &&
-      isCurrentTurn(state, threadId, event.params.turnId)
-    );
+    return !event.params.willRetry && event.params.turnId === turnId;
   if (event.method === "thread/status/changed")
     return event.params.status.type === "systemError";
   if (event.method === "item/started" || event.method === "item/completed")
     return (
-      isCurrentTurn(state, threadId, event.params.turnId) &&
+      event.params.turnId === turnId &&
       (event.params.item.type === "agentMessage" ||
         event.params.item.type === "reasoning")
     );
   return false;
 }
 
-function hasCurrentTurnDelta(
-  state: CodexStore,
+function hasTurnDelta(
   threadId: string,
+  turnId: string,
   events: DeltaEvent[],
 ) {
   return events.some(
     (event) =>
       event.params.threadId === threadId &&
-      !!event.params.delta &&
-      isCurrentTurn(state, threadId, event.params.turnId),
+      event.params.turnId === turnId &&
+      !!event.params.delta,
   );
 }
 
@@ -281,16 +285,31 @@ export const createEventsSlice: StateCreator<
       // is what stops "Reconnecting... 1/5" from stacking up five lines.
       let isRetryNotice = false;
       let retryNoticeMap = state.retryNoticeMap;
+      const previousRetry = retryNoticeMap[threadId];
       if (event.method === "error" && event.params.willRetry) {
         isRetryNotice = true;
-        if (isCurrentTurn(state, threadId, event.params.turnId))
+        const { turnId, error } = event.params;
+        if (
+          typeof error?.message === "string" &&
+          isCurrentTurn(state, threadId, turnId)
+        ) {
+          const additionalDetails =
+            typeof error.additionalDetails === "string"
+              ? boundedRetryText(error.additionalDetails, 2048)
+              : null;
           retryNoticeMap = {
             ...retryNoticeMap,
-            [threadId]: event.params.error.message,
+            [threadId]: {
+              turnId,
+              message: boundedRetryText(error.message, 512),
+              additionalDetails,
+              reason: nativeRetryReason(error.codexErrorInfo, additionalDetails),
+            },
           };
+        }
       } else if (
-        retryNoticeMap[threadId] !== undefined &&
-        clearsRetryNotice(state, threadId, event)
+        previousRetry &&
+        clearsRetryNotice(state, threadId, previousRetry.turnId, event)
       ) {
         const { [threadId]: _cleared, ...rest } = retryNoticeMap;
         retryNoticeMap = rest;
@@ -499,10 +518,8 @@ export const createEventsSlice: StateCreator<
         nextEvents = appendTranscriptEvent(nextEvents, event);
 
       let retryNoticeMap = state.retryNoticeMap;
-      if (
-        retryNoticeMap[threadId] !== undefined &&
-        hasCurrentTurnDelta(state, threadId, events)
-      ) {
+      const retry = retryNoticeMap[threadId];
+      if (retry && hasTurnDelta(threadId, retry.turnId, events)) {
         const { [threadId]: _cleared, ...rest } = retryNoticeMap;
         retryNoticeMap = rest;
       }
@@ -624,10 +641,8 @@ export const createEventsSlice: StateCreator<
       if (!current || current === state.streamingAgentMessages?.[threadId])
         return state;
       let retryNoticeMap = state.retryNoticeMap;
-      if (
-        retryNoticeMap[threadId] !== undefined &&
-        hasCurrentTurnDelta(state, threadId, events)
-      ) {
+      const retry = retryNoticeMap[threadId];
+      if (retry && hasTurnDelta(threadId, retry.turnId, events)) {
         const { [threadId]: _cleared, ...rest } = retryNoticeMap;
         retryNoticeMap = rest;
       }

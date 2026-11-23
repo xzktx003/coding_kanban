@@ -64,10 +64,25 @@ for (const width of [1440, 393]) {
       const turn = {
         id: "silent-turn",
         status: "inProgress",
-        startedAt: Math.floor(Date.now() / 1000) - 31,
+        startedAt: Math.floor(Date.now() / 1000) - 60,
         items: [],
         error: null,
       };
+      let observedTurn = turn;
+      let activityReads = 0;
+      await page.route("**/api/session/codex/activity", (route) => {
+        if (route.request().postDataJSON()?.threadId !== "ux-0")
+          return route.fallback();
+        activityReads++;
+        const { items: _items, ...activityTurn } = observedTurn;
+        return route.fulfill({
+          json: {
+            threadId: "ux-0",
+            status: fixture.threads[0].status,
+            turn: activityTurn,
+          },
+        });
+      });
       stream.emit(1, {
         method: "turn/started",
         params: { threadId: "ux-0", turn },
@@ -77,18 +92,41 @@ for (const width of [1440, 393]) {
       });
       // The transcript is a lazy chunk; the composer can be ready before it.
       await expect(waiting).toBeVisible({ timeout: 45_000 });
+      const check = page.getByRole("button", { name: "检查本轮状态" });
+      observedTurn = { ...turn, id: "different-turn", status: "completed" };
+      await check.click({ timeout: 5_000 });
+      await expect(
+        page.getByText("暂时无法确认本轮状态。可以重新检查。"),
+      ).toBeVisible();
+      await expect(check).toBeEnabled();
+      observedTurn = turn;
+      const beforeCheck = activityReads;
+      await check.click();
+      await expect(page.getByText("会话服务确认本轮仍在执行。")).toBeVisible();
+      await expect(waiting).toHaveCount(0);
+      expect(activityReads - beforeCheck).toBe(1);
+      const overload = "Fixture model upstream (429: retry later)";
       stream.emit(2, {
         method: "error",
         params: {
           threadId: "ux-0",
           turnId: turn.id,
           willRetry: true,
-          error: { message: "Reconnecting 1/5", codexErrorInfo: null },
+          error: {
+            message: "Reconnecting... 4/5",
+            codexErrorInfo: {
+              responseStreamDisconnected: { httpStatusCode: null },
+            },
+            additionalDetails: overload,
+          },
         },
       });
-      await expect(
-        page.getByText("Reconnecting 1/5", { exact: false }),
-      ).toBeVisible();
+      const retry = page.getByRole("button", {
+        name: "服务器繁忙，正在重新连接 4/5",
+      });
+      await expect(retry).toBeVisible();
+      await retry.click();
+      await expect(page.getByText(overload, { exact: true })).toBeVisible();
       await expect(waiting).toHaveCount(0);
       stream.emit(3, {
         method: "thread/status/changed",
@@ -97,10 +135,31 @@ for (const width of [1440, 393]) {
           status: { type: "active", activeFlags: [] },
         },
       });
-      await expect(
-        page.getByText("Reconnecting 1/5", { exact: false }),
-      ).toBeVisible();
+      await expect(retry).toBeVisible();
+      await expect(page.getByText(overload, { exact: true })).toBeVisible();
+      const revoked = 'Fixture upstream status 401: {"code":"token_revoked"}';
       stream.emit(4, {
+        method: "error",
+        params: {
+          threadId: "ux-0",
+          turnId: turn.id,
+          willRetry: true,
+          error: {
+            message: "Reconnecting... 5/5",
+            codexErrorInfo: {
+              responseStreamDisconnected: { httpStatusCode: null },
+            },
+            additionalDetails: revoked,
+          },
+        },
+      });
+      const authRetry = page.getByRole("button", {
+        name: "模型服务认证失败，正在重新连接 5/5",
+      });
+      await expect(authRetry).toBeVisible();
+      await expect(page.getByText(revoked, { exact: true })).toBeVisible();
+      await expect(retry).toHaveCount(0);
+      stream.emit(5, {
         method: "item/agentMessage/delta",
         params: {
           threadId: "ux-0",
@@ -112,11 +171,9 @@ for (const width of [1440, 393]) {
       await expect(
         page.getByText("恢复后的实时回复", { exact: false }),
       ).toBeVisible();
-      await expect(
-        page.getByText("Reconnecting 1/5", { exact: false }),
-      ).toHaveCount(0);
+      await expect(authRetry).toHaveCount(0);
       await expect(waiting).toHaveCount(0);
-      stream.emit(5, {
+      stream.emit(6, {
         method: "item/completed",
         params: {
           threadId: "ux-0",
@@ -129,7 +186,7 @@ for (const width of [1440, 393]) {
           },
         },
       });
-      stream.emit(6, {
+      stream.emit(7, {
         method: "turn/completed",
         params: {
           threadId: "ux-0",
@@ -140,11 +197,48 @@ for (const width of [1440, 393]) {
         page.getByText("恢复后的最终回复", { exact: false }),
       ).toBeVisible();
       await expect(waiting).toHaveCount(0);
+
+      observedTurn = {
+        ...turn,
+        id: "missing-completion",
+        startedAt: turn.startedAt + 1,
+      };
+      stream.emit(8, {
+        method: "turn/started",
+        params: { threadId: "ux-0", turn: observedTurn },
+      });
+      await expect(waiting).toBeVisible();
+      // This turn finished at the owner while the browser saw no completion event.
+      observedTurn = { ...observedTurn, status: "completed" };
+      fixture.threads[0].turns = [
+        {
+          ...observedTurn,
+          durationMs: 35_000,
+          items: [
+            {
+              type: "userMessage",
+              id: "question",
+              content: [{ type: "text", text: "查询状态", text_elements: [] }],
+            },
+            {
+              type: "agentMessage",
+              id: "recovered",
+              text: "核对后补回的最终回复",
+              phase: "final_answer",
+            },
+          ],
+        },
+      ] as (typeof fixture.threads)[0]["turns"];
+      await check.click();
+      await expect(
+        page.getByText("核对后补回的最终回复", { exact: true }),
+      ).toBeVisible();
+      await expect(waiting).toHaveCount(0);
       await expect(editor).toHaveText("等待期间保留草稿");
       expect(errors).toEqual([]);
       expect(
         fixture.calls.filter((call) =>
-          /\/(?:turn\/(?:start|steer|interrupt)|thread\/(?:start|resume|fork|rollback))$/.test(
+          /\/(?:turn\/(?:start|steer|interrupt)|thread\/(?:start|resume|acquire|fork|rollback)|followups\/submit)$/.test(
             call.path,
           ),
         ),

@@ -1,7 +1,9 @@
 import { create } from "zustand";
+import type { SessionManagementReconciliation } from "@agent-orchestrator/shared";
 import { readWithDeadline } from "./sessionReadQueue";
 
-export type ConnectionChannel = "health" | "tabs" | "projects" | "events";
+export type ConnectionChannel = "health" | "tabs" | "projects" | "events" | "management";
+export type ManagementCheckStage = "snapshot" | "write" | "reconcile";
 export type ConnectionFailureKind =
   | "http"
   | "timeout"
@@ -37,6 +39,8 @@ interface ChannelDiagnostic {
   retryAt: number | null;
   pending: number;
   mode: "read" | "write";
+  stage?: ManagementCheckStage;
+  reconciliation?: Pick<SessionManagementReconciliation, "outcome" | "reason">;
 }
 const empty = (): ChannelDiagnostic => ({
   failure: null,
@@ -50,7 +54,7 @@ const empty = (): ChannelDiagnostic => ({
   pending: 0,
   mode: "read",
 });
-/** Four fixed records, no payloads, URLs, credentials or unbounded request log. */
+/** Fixed records, no payloads, URLs, credentials or unbounded request log. */
 export const useSessionConnectionDiagnostics = create<
   Record<ConnectionChannel, ChannelDiagnostic>
 >(() => ({
@@ -58,6 +62,7 @@ export const useSessionConnectionDiagnostics = create<
   tabs: empty(),
   projects: empty(),
   events: empty(),
+  management: empty(),
 }));
 
 /** Explicit support export: fixed connection metadata, never store payloads. */
@@ -77,7 +82,7 @@ export function connectionDiagnosticSnapshot() {
     version: 1,
     capturedAt: new Date().toISOString(),
     channels: Object.fromEntries(
-      (["health", "tabs", "projects", "events"] as const).map((channel) => {
+      (["health", "tabs", "projects", "events", "management"] as const).map((channel) => {
         const s = state[channel];
         return [
           channel,
@@ -92,6 +97,11 @@ export function connectionDiagnosticSnapshot() {
             failure: failure(s.failure),
             lastFailure: failure(s.lastFailure),
             totalFailures: s.totalFailures,
+            stage: s.stage,
+            reconciliation: s.reconciliation && {
+              outcome: s.reconciliation.outcome,
+              reason: s.reconciliation.reason,
+            },
           },
         ];
       }),
@@ -122,6 +132,7 @@ export function beginConnectionCheck(
   channel: ConnectionChannel,
   mode: "read" | "write" = "read",
   pending = 0,
+  stage?: ManagementCheckStage,
 ) {
   useSessionConnectionDiagnostics.setState((state) => ({
     [channel]: {
@@ -131,7 +142,16 @@ export function beginConnectionCheck(
       retryAt: null,
       mode,
       pending,
+      stage,
     },
+  }));
+}
+export function reportManagementReconciliation(
+  outcome: SessionManagementReconciliation["outcome"],
+  reason: SessionManagementReconciliation["reason"],
+) {
+  useSessionConnectionDiagnostics.setState(({ management }) => ({
+    management: { ...management, reconciliation: { outcome, reason } },
   }));
 }
 export function connectionCheckSucceeded(channel: ConnectionChannel) {

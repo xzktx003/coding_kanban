@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { fmtElapsed } from '@session/components/agent/utils';
-import type { TurnTiming } from '@session/components/codex/stores/useCodexStore';
+import type { TurnRetryNotice, TurnTiming } from '@session/components/codex/stores/types';
+import { TurnOutputNotice } from '../thread/TurnOutputNotice';
 
 /** "Working… 0:12" while the turn runs, then "Worked 0:34" from turn.durationMs. */
 export function WorkingIndicator({
+  threadId,
   turnTiming,
   retryNotice,
   hasLiveMessage = false,
 }: {
+  threadId: string;
   turnTiming: TurnTiming | undefined;
-  retryNotice?: string;
+  retryNotice?: TurnRetryNotice;
   hasLiveMessage?: boolean;
 }) {
   const { t } = useTranslation('thread');
@@ -37,17 +40,16 @@ export function WorkingIndicator({
 
   if (inProgress) {
     return (
-      <div className="text-sm text-muted-foreground animate-pulse">
-        {t('working')}{elapsed !== null ? ` ${fmtElapsed(elapsed)}` : ''}
-        {retryNotice && (
-          <span className="text-yellow-600 dark:text-yellow-400"> · {retryNotice}</span>
-        )}
-        {elapsed !== null &&
-          elapsed >= 30_000 &&
-          !retryNotice &&
-          !hasLiveMessage && (
-            <div className="mt-1 text-xs">{t('waitingForOutput')}</div>
-          )}
+      <div className="text-sm text-muted-foreground">
+        <span className="animate-pulse">
+          {t('working')}{elapsed !== null ? ` ${fmtElapsed(elapsed)}` : ''}
+        </span>
+        <TurnOutputNotice
+          threadId={threadId}
+          turnId={turnTiming.turnId}
+          waiting={elapsed !== null && elapsed >= 30_000 && !hasLiveMessage}
+          retryNotice={retryNotice}
+        />
       </div>
     );
   }

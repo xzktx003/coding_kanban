@@ -9,6 +9,7 @@ const retry = (turnId = "turn") =>
     willRetry: true,
     error: { message: "Reconnecting 1/5", codexErrorInfo: null },
   });
+const latestRetry = () => useCodexStore.getState().retryNoticeMap.thread;
 const delta = (turnId: string, text = "received output") =>
   event("item/agentMessage/delta", {
     threadId: "thread",
@@ -44,7 +45,7 @@ it("keeps a retry notice through unrelated lifecycle events and stale turns", ()
       status: { type: "active", activeFlags: [] },
     }),
   );
-  expect(useCodexStore.getState().retryNoticeMap.thread).toBe(
+  expect(latestRetry()?.message).toBe(
     "Reconnecting 1/5",
   );
   store.addEvent(
@@ -59,18 +60,41 @@ it("keeps a retry notice through unrelated lifecycle events and stale turns", ()
       },
     }),
   );
-  expect(useCodexStore.getState().retryNoticeMap.thread).toBe(
+  expect(latestRetry()?.message).toBe(
     "Reconnecting 1/5",
   );
   const oldRetry = retry("old-turn");
   oldRetry.params.error.message = "stale retry";
   store.addEvent("thread", oldRetry);
   store.addTranscriptDeltas("thread", [delta("old-turn")]);
-  expect(useCodexStore.getState().retryNoticeMap.thread).toBe(
+  expect(latestRetry()?.message).toBe(
     "Reconnecting 1/5",
   );
   store.setStreamingAgentDeltas("thread", [delta("turn")]);
   expect(useCodexStore.getState().retryNoticeMap.thread).toBeUndefined();
+});
+
+it("keeps the newest exact turn's provider details outside the transcript, with bounded text", () => {
+  const store = useCodexStore.getState();
+  const retryWithDetails = retry();
+  retryWithDetails.params.error = {
+    message: "Reconnecting... 4/5",
+    codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+    additionalDetails: "Model upstream (429: retry later)",
+  };
+  store.addEvent("thread", retryWithDetails);
+  expect(latestRetry()).toMatchObject({
+    turnId: "turn",
+    message: "Reconnecting... 4/5",
+    additionalDetails: "Model upstream (429: retry later)",
+  });
+  expect(useCodexStore.getState().events.thread ?? []).toEqual([]);
+
+  const longRetry = retry();
+  longRetry.params.error.additionalDetails = "x".repeat(200_000);
+  store.addEvent("thread", longRetry);
+  expect(latestRetry()?.additionalDetails?.length).toBeLessThanOrEqual(2048);
+  expect(latestRetry()?.additionalDetails?.endsWith("…")).toBe(true);
 });
 
 it("does not retain a completed turn's retry in a new accepted turn", () => {
@@ -88,6 +112,23 @@ it("does not retain a completed turn's retry in a new accepted turn", () => {
   expect(useCodexStore.getState().retryNoticeMap.thread).toBeUndefined();
 });
 
+it("keeps an exact retry when the turn start is restored after the retry notification", () => {
+  useCodexStore.setState({ turnTimingMap: {} });
+  const store = useCodexStore.getState();
+  store.addEvent("thread", retry());
+  store.addTranscriptDeltas("thread", [delta("older-turn")]);
+  store.addEvent(
+    "thread",
+    event("turn/started", {
+      threadId: "thread",
+      turn: { id: "turn", status: "inProgress", startedAt: 2, items: [] },
+    }),
+  );
+  expect(latestRetry()?.turnId).toBe("turn");
+  store.setStreamingAgentDeltas("thread", [delta("turn")]);
+  expect(latestRetry()).toBeUndefined();
+});
+
 it("clears the notice on the matching turn completion but not a stale completion", () => {
   const store = useCodexStore.getState();
   store.addEvent("thread", retry());
@@ -97,7 +138,7 @@ it("clears the notice on the matching turn completion but not a stale completion
       turn: { id, status: "completed", items: [], durationMs: 100 },
     });
   store.addEvent("thread", completed("old-turn"));
-  expect(useCodexStore.getState().retryNoticeMap.thread).toBe(
+  expect(latestRetry()?.message).toBe(
     "Reconnecting 1/5",
   );
   store.addEvent("thread", completed("turn"));

@@ -2,10 +2,10 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { CodexErrorInfo } from "@session/bindings/v2/CodexErrorInfo";
 import { NativeChevronDown } from "@session/components/codex/presentation/NativeIcons";
+import { nativeRetryReason } from "@session/utils/nativeRetryReason";
 import {
   nativeErrorParts,
   nativeReconnectProgress,
-  nativeRetryIsOverloaded,
 } from "./nativeErrorContent";
 import "./native-notices.css";
 
@@ -60,11 +60,14 @@ export function NativeRetryNotice({
   const { t } = useTranslation("thread");
   const [expanded, setExpanded] = useState(false);
   const progress = nativeReconnectProgress(message);
-  const summary = nativeRetryIsOverloaded(errorInfo)
-    ? t("nativeErrors.busyReconnecting", {
-        progress: progress ? ` ${progress}` : "",
-        defaultValue: `服务器繁忙，正在重新连接${progress ? ` ${progress}` : ""}`,
-      })
+  const reason = nativeRetryReason(errorInfo, additionalDetails);
+  const summary = reason
+    ? t(
+        reason === "serverOverloaded"
+          ? "nativeErrors.busyReconnecting"
+          : "nativeErrors.authReconnecting",
+        { progress: progress ? ` ${progress}` : "" },
+      )
     : progress
       ? `Reconnecting ${progress}`
       : message;

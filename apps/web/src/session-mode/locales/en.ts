@@ -421,6 +421,7 @@ export const en = {
     },
     nativeErrors: {
       busyReconnecting: "Server is busy, reconnecting{{progress}}",
+      authReconnecting: "Model provider authentication failed, reconnecting{{progress}}",
     },
     userInput: {
       title: "Question",
@@ -510,6 +511,16 @@ export const en = {
     workActivity: "Activity",
     waitingForOutput:
       "No activity or reply is visible yet. The request may still be processing or the connection may be delayed.",
+    turnStatusCheck: {
+      action: "Check turn status",
+      checking: "Checking turn status…",
+      active: "The session service confirms this turn is still running.",
+      awaitingApproval: "This turn is waiting for approval.",
+      awaitingAnswer: "This turn is waiting for your answer.",
+      syncing: "The turn ended. Syncing its result…",
+      historyUnavailable: "The turn ended. Its result is still unavailable. Try checking again.",
+      unavailable: "This turn’s status is unavailable. Try checking again.",
+    },
     readFiles_one: "Read {{count}} file",
     readFiles_other: "Read {{count}} files",
     ranCommands_one: "Ran {{count}} command",

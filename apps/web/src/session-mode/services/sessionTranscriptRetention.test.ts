@@ -494,7 +494,9 @@ it("releases transcript bodies and sync pagination when a codex thread leaves ob
     historyLoadedMap: { open: true, closed: true },
     historyLoadingMap: { closed: true },
     historyErrorMap: { closed: "old error" },
-    retryNoticeMap: { closed: "retry" },
+    retryNoticeMap: {
+      closed: { turnId: "turn", message: "retry", additionalDetails: null },
+    },
     threadStatusMap: { closed: { type: "active", activeFlags: [] } },
     turnTimingMap: {
       closed: {

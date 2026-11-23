@@ -381,6 +381,7 @@ export const ja = {
     },
     nativeErrors: {
       busyReconnecting: "サーバーが混雑しています。再接続中{{progress}}",
+      authReconnecting: "モデルサービスの認証に失敗しました。再接続中{{progress}}",
     },
     userInput: {
       title: "質問",
@@ -461,6 +462,16 @@ export const ja = {
     workActivity: "作業履歴",
     waitingForOutput:
       "このターンの処理や応答はまだ表示されていません。処理中か、接続が遅延している可能性があります。",
+    turnStatusCheck: {
+      action: "ターンの状態を確認",
+      checking: "ターンの状態を確認中…",
+      active: "このターンはまだ実行中です。",
+      awaitingApproval: "このターンは承認を待っています。",
+      awaitingAnswer: "このターンはあなたの回答を待っています。",
+      syncing: "ターンは終了しました。結果を同期中…",
+      historyUnavailable: "ターンは終了しました。結果がまだ取得できません。もう一度確認してください。",
+      unavailable: "ターンの状態を確認できませんでした。もう一度確認してください。",
+    },
     readFiles_other: "{{count}} 件のファイルを読み込み",
     ranCommands_other: "{{count}} 件のコマンドを実行",
     listedFolders_other: "{{count}} 件のフォルダーを一覧表示",

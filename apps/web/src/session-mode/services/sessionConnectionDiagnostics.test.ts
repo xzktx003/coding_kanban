@@ -4,6 +4,7 @@ import {
   connectionDiagnosticSnapshot,
   connectionCheckFailed,
   connectionCheckSucceeded,
+  reportManagementReconciliation,
   readSharedSnapshot,
   SessionSyncError,
   syncRetryDelay,
@@ -18,24 +19,39 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-it("exports only the four fixed diagnostic records without unexpected payload fields", () => {
+it("exports only the fixed diagnostic records and bounded management outcome fields", () => {
   beginConnectionCheck("tabs", "write", 2);
   connectionCheckFailed("tabs", new SessionSyncError("http", 503));
+  beginConnectionCheck("management", "read", 1, "reconcile");
+  reportManagementReconciliation("unresolved", "native-unavailable");
   useSessionConnectionDiagnostics.setState((state) => ({
     tabs: {
       ...state.tabs,
       secretBody: "must never export",
     } as typeof state.tabs,
+    management: {
+      ...state.management,
+      reconciliation: {
+        ...state.management.reconciliation!,
+        operationId: "must never export",
+      },
+    } as typeof state.management,
   }));
   const snapshot = connectionDiagnosticSnapshot();
   expect(Object.keys(snapshot.channels).sort()).toEqual([
     "events",
     "health",
+    "management",
     "projects",
     "tabs",
   ]);
   expect(snapshot.channels.tabs.pending).toBe(2);
   expect(snapshot.channels.tabs.failure?.status).toBe(503);
+  expect(snapshot.channels.management).toMatchObject({
+    stage: "reconcile",
+    mode: "read",
+    reconciliation: { outcome: "unresolved", reason: "native-unavailable" },
+  });
   expect(JSON.stringify(snapshot)).not.toContain("must never export");
 });
 
@@ -59,6 +75,7 @@ it("records bounded channel metadata and clears failure only on that channel's s
     "tabs",
     "projects",
     "events",
+    "management",
   ]);
   expect(
     JSON.stringify(useSessionConnectionDiagnostics.getState()),

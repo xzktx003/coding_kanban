@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAgentInteractionVisible } from "@session/session-dom";
+import type { TurnRetryNotice } from "../stores/types";
+import { TurnOutputNotice } from "./TurnOutputNotice";
 import type { TurnWork } from "./turnWork";
 import "./turnWork.css";
 
@@ -34,7 +36,7 @@ export function TurnWorkHeader({
 }: {
   work: TurnWork;
   onToggle(): void;
-  retryNotice?: string;
+  retryNotice?: TurnRetryNotice;
   hasLiveMessage?: boolean;
 }) {
   const { i18n, t } = useTranslation("thread");
@@ -55,69 +57,63 @@ export function TurnWorkHeader({
       : t(work.running ? "workingFor" : "workedFor", {
           time: formatTurnWorkTime(elapsed, i18n.language),
         });
-  if (!work.processKeys.size)
+  const hasProcess = work.processKeys.size > 0;
+  const waiting =
+    !hasProcess &&
+    work.startedAtMs !== null &&
+    Number.isFinite(work.startedAtMs) &&
+    work.startedAtMs >= 0 &&
+    elapsed !== null &&
+    elapsed >= 30_000 &&
+    !hasLiveMessage;
+  const notice = work.running && (
+    <TurnOutputNotice
+      threadId={work.threadId}
+      turnId={work.turnId}
+      waiting={waiting}
+      retryNotice={retryNotice}
+    />
+  );
+  if (!hasProcess)
     return (
       <div
         className="codex-turn-work-header"
         data-running={work.running || undefined}
         data-turn-work={work.turnId}
-        role={work.running ? "status" : undefined}
       >
-        {label}
-        {work.running &&
-          work.startedAtMs !== null &&
-          Number.isFinite(work.startedAtMs) &&
-          work.startedAtMs >= 0 &&
-          elapsed !== null &&
-          elapsed >= 30_000 &&
-          !hasLiveMessage &&
-          !retryNotice && (
-            <span className="codex-turn-waiting-notice">
-              {t("waitingForOutput")}
-            </span>
-          )}
-        {work.running && retryNotice && (
-          <span className="text-yellow-600 dark:text-yellow-400">
-            {" "}
-            · {retryNotice}
-          </span>
-        )}
+        <span role={work.running ? "status" : undefined}>{label}</span>
+        {notice}
       </div>
     );
   return (
-    <button
-      type="button"
-      className="codex-turn-work-header"
-      data-turn-work={work.turnId}
-      data-running={work.running || undefined}
-      aria-expanded={work.expanded}
-      onClick={onToggle}
-    >
-      <span role={work.running ? "status" : undefined}>
-        {label}
-        {work.running && retryNotice && (
-          <span className="text-yellow-600 dark:text-yellow-400">
-            {" "}
-            · {retryNotice}
+    <>
+      <button
+        type="button"
+        className="codex-turn-work-header"
+        data-turn-work={work.turnId}
+        data-running={work.running || undefined}
+        aria-expanded={work.expanded}
+        onClick={onToggle}
+      >
+        <span role={work.running ? "status" : undefined}>{label}</span>
+        {work.running && (
+          <span className="codex-turn-work-disclosure">
+            {i18n.language.startsWith("zh")
+              ? work.expanded
+                ? "收起较早过程"
+                : "查看全部过程"
+              : work.expanded
+                ? "Show latest"
+                : "Show all activity"}
           </span>
         )}
-      </span>
-      {work.running && (
-        <span className="codex-turn-work-disclosure">
-          {i18n.language.startsWith("zh")
-            ? work.expanded
-              ? "收起较早过程"
-              : "查看全部过程"
-            : work.expanded
-              ? "Show latest"
-              : "Show all activity"}
-        </span>
-      )}
-      <ChevronRight
-        aria-hidden="true"
-        className={work.expanded ? "is-expanded" : ""}
-        size={16}
-      />
-    </button>
+        <ChevronRight
+          aria-hidden="true"
+          className={work.expanded ? "is-expanded" : ""}
+          size={16}
+        />
+      </button>
+      {notice}
+    </>
   );
 }

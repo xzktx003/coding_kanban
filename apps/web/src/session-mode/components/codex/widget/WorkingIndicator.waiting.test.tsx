@@ -24,23 +24,28 @@ it("explains silence in a recovered running turn even without a work row", () =>
     durationMs: null,
     status: "inProgress" as const,
   };
-  const { rerender } = render(<WorkingIndicator turnTiming={timing} />);
+  const { rerender } = render(<WorkingIndicator threadId="thread" turnTiming={timing} />);
   expect(screen.queryByText("暂未显示本轮过程或回复")).toBeNull();
   act(() => vi.advanceTimersByTime(30_000));
   expect(screen.getByText("暂未显示本轮过程或回复")).toBeTruthy();
-  rerender(<WorkingIndicator turnTiming={timing} hasLiveMessage />);
+  rerender(<WorkingIndicator threadId="thread" turnTiming={timing} hasLiveMessage />);
   expect(screen.queryByText("暂未显示本轮过程或回复")).toBeNull();
-  rerender(<WorkingIndicator turnTiming={timing} retryNotice="retry" />);
+  rerender(<WorkingIndicator
+    threadId="thread"
+    turnTiming={timing}
+    retryNotice={{ turnId: timing.turnId, message: "retry", additionalDetails: null }}
+  />);
   expect(screen.queryByText("暂未显示本轮过程或回复")).toBeNull();
   expect(screen.getByText(/retry/)).toBeTruthy();
   for (const startedAtMs of [-1, Number.NaN]) {
     rerender(
-      <WorkingIndicator turnTiming={{ ...timing, startedAtMs }} />,
+      <WorkingIndicator threadId="thread" turnTiming={{ ...timing, startedAtMs }} />,
     );
     expect(screen.queryByText("暂未显示本轮过程或回复")).toBeNull();
   }
   rerender(
     <WorkingIndicator
+      threadId="thread"
       turnTiming={{ ...timing, status: "completed", durationMs: 30_000 }}
     />,
   );
