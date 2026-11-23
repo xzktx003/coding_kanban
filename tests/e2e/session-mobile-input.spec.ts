@@ -122,6 +122,43 @@ async function expectNoInputFocus(page: Page) {
   ).toBe(false);
 }
 
+test("recent chats open from the mobile composer tools and keep each chat's draft", async ({ page }) => {
+  const { fixture, input } = await setup(page);
+  await page.evaluate(async (cwd) => {
+    const path = "/src/session-mode/services/codexService.ts";
+    const url = performance.getEntriesByType("resource").findLast((e) => new URL(e.name).pathname === path)?.name;
+    if (!url) throw new Error("Codex service module unavailable");
+    const { codexService } = await import(url);
+    await codexService.loadThreads(cwd);
+  }, fixture.threads[0].cwd);
+  const composer = page.locator(".session-agent-view .session-native-composer");
+  await expect(composer).toHaveAttribute("data-owner-thread", "ux-0");
+  await input.fill("只留在第一个会话的草稿");
+  await expect(composer.getByRole("button", { name: "最近聊天", exact: true })).toBeHidden();
+  const plus = composer.getByRole("button", { name: "附加文件", exact: true });
+  await plus.tap();
+  const tools = page.locator(".session-composer-menu");
+  await expect(tools.getByRole("button", { name: "Codex 设置", exact: true })).toBeVisible();
+  await expect(tools.getByRole("button", { name: "键盘快捷键", exact: true })).toBeVisible();
+  await tools.getByRole("button", { name: "最近聊天", exact: true }).tap();
+  const search = tools.getByRole("textbox", { name: "搜索最近聊天" });
+  await expect(search).toBeVisible();
+  await expect(search).not.toBeFocused();
+  await expect(tools.getByRole("button", { name: /^中文会话 0/ })).toBeVisible();
+  await expect(tools.getByRole("button", { name: /^中文会话 1/ })).toBeVisible();
+  await search.fill("中文会话 1");
+  await expect(tools.getByRole("button", { name: /^中文会话 0/ })).toHaveCount(0);
+  await tools.getByRole("button", { name: /^中文会话 1/ }).tap();
+  await expect(tools).toBeHidden();
+  await expect(composer).toHaveAttribute("data-owner-thread", "ux-1");
+  await expect(page.locator('[role=tab][data-tab-key="codex:ux-1"]')).toHaveAttribute("aria-selected", "true");
+  await expect(input).toHaveText("");
+  await expectNoInputFocus(page);
+  await switchTab(page, "codex", "ux-0");
+  await expect(input).toHaveText("只留在第一个会话的草稿");
+  expect(fixture.calls.filter(({ path }) => /\/turn\/(start|steer|interrupt)$/.test(path))).toEqual([]);
+});
+
 test("desktop tab changes continue focusing the composer", async ({
   browser,
   baseURL,

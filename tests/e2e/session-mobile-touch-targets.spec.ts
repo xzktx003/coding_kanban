@@ -38,7 +38,7 @@ test("new-chat banner actions have reliable touch targets", async ({
   await expectTouchTarget(
     banner.getByRole("button", { name: "关闭子代理提示" }),
   );
-  await expectTouchTarget(page.getByRole("button", { name: "Codex 菜单" }));
+  await expectTouchTarget(page.getByRole("button", { name: "附加文件", exact: true }));
 });
 
 test("the new-chat banner stays compact and readable at 320px", async ({

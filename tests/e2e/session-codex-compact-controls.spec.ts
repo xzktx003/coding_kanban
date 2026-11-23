@@ -184,23 +184,27 @@ for (const touch of [false, true])
           });
           expect(sourcesTarget.width).toBeGreaterThanOrEqual(44);
           expect(sourcesTarget.height).toBeGreaterThanOrEqual(44);
-          const recentChats = composer.getByRole("button", {
-            name: /^最近聊天/,
-          });
-          const codexMenu = composer.getByRole("button", {
-            name: "Codex 菜单",
-            exact: true,
-          });
+          const plus = composer.getByRole("button", { name: "附加文件", exact: true });
           const workspace = composer.getByRole("button", {
             name: "配置本地工作环境",
             exact: true,
           });
-          for (const target of [recentChats, codexMenu, workspace]) {
+          for (const target of [plus, workspace]) {
             const box = await target.boundingBox();
             expect(box?.height).toBeGreaterThanOrEqual(44);
           }
+          await expect(composer.locator(".session-composer-header-tools")).toBeHidden();
+          await plus.click();
+          const tools = page.locator(".session-composer-menu");
+          const recentChats = tools.getByRole("button", { name: "最近聊天", exact: true });
+          const settings = tools.getByRole("button", { name: "Codex 设置", exact: true });
+          const shortcuts = tools.getByRole("button", { name: "键盘快捷键", exact: true });
+          for (const target of [recentChats, settings, shortcuts]) {
+            await expect(target).toBeVisible();
+            await expect.poll(async () => (await target.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+          }
           await recentChats.click();
-          const recentMenu = composer.getByRole("menu", {
+          const recentMenu = tools.getByRole("group", {
             name: "搜索最近聊天",
             exact: true,
           });
@@ -214,18 +218,13 @@ for (const touch of [false, true])
           );
           expect(recentRows.every((height) => height >= 44)).toBe(true);
           await recentChats.click();
-          await codexMenu.click();
-          const codexPopup = composer.getByRole("menu", {
-            name: "Codex 菜单",
-            exact: true,
-          });
-          await expect(codexPopup).toBeVisible();
-          const codexActions = await codexPopup
-            .getByRole("menuitem")
-            .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
-          expect(codexActions.length).toBeGreaterThan(0);
-          expect(codexActions.every((height) => height >= 44)).toBe(true);
-          await codexMenu.click();
+          await shortcuts.click();
+          await expect(page.getByRole("textbox", { name: "搜索键盘快捷键" })).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(page.getByRole("textbox", { name: "搜索键盘快捷键" })).toBeHidden();
+        } else {
+          await expect(composer.getByRole("button", { name: "最近聊天", exact: true })).toBeVisible();
+          await expect(composer.getByRole("button", { name: "Codex 菜单", exact: true })).toBeVisible();
         }
         const frame = composer.locator(".session-compact-frame");
         const originalHeight = (await frame.boundingBox())!.height;

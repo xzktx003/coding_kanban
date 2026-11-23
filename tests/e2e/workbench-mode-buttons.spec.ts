@@ -1,17 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { installSessionUxFixture } from "./session-ux-fixture";
 
-test("three visible mode buttons preserve focus and drafts on desktop and phones", async ({
+test("only session and terminal are visible and preserve focus and drafts across widths", async ({
   page,
 }) => {
   test.setTimeout(90000);
   await installSessionUxFixture(page, 0);
-  await page.route("**/api/native-codex/status", (route) =>
-    route.fulfill({ json: { available: false, reason: "隔离模式测试" } }),
-  );
-  await page.route("**/api/chatgpt-desktop/status", (route) =>
-    route.fulfill({ json: { state: "unconfigured" } }),
-  );
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/?mode=session");
@@ -22,19 +16,29 @@ test("three visible mode buttons preserve focus and drafts on desktop and phones
   ).toBeVisible({ timeout: 30_000 });
   const editor = page.locator(".session-mode [contenteditable=true]").first();
   await expect(editor).toBeVisible();
-  await editor.fill("三个按钮切换后保留的草稿");
+  await editor.fill("切换模式后保留的草稿");
 
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     const group = page.getByRole("group", { name: "工作模式", exact: true });
-    await expect(group.getByRole("button")).toHaveText([
-      "会话",
-      "终端",
-      "Codex",
-    ]);
-    await expect(
-      group.getByRole("button", { name: "ChatGPT", exact: true }),
-    ).toHaveCount(0);
+    await expect(group.getByRole("button")).toHaveText(["会话", "终端"]);
+    const session = group.getByRole("button", { name: "会话", exact: true });
+    const terminal = group.getByRole("button", { name: "终端", exact: true });
+    const openSessions = page.getByRole("button", {
+      name: "打开会话列表",
+      exact: true,
+    });
+    const checkTerminalSwitch = async () => {
+      if (width < 768) {
+        await expect(openSessions).toBeFocused();
+        await openSessions.click();
+      } else {
+        await expect(terminal).toBeFocused();
+      }
+      await expect(group.getByRole("button")).toHaveText(["会话", "终端"]);
+      await expect(terminal).toHaveAttribute("aria-pressed", "true");
+    };
+    await expect(session).toHaveAttribute("aria-pressed", "true");
     await expect(group.getByRole("switch")).toHaveCount(0);
     const geometry = await group.getByRole("button").evaluateAll((buttons) =>
       buttons.map((button) => {
@@ -58,31 +62,22 @@ test("three visible mode buttons preserve focus and drafts on desktop and phones
       path: `.dev-runtime/mode-buttons/session-${width}.png`,
     });
 
-    await group.getByRole("button", { name: "终端", exact: true }).click();
-    const terminal = group.getByRole("button", { name: "终端", exact: true });
-    await expect(terminal).toBeVisible({ timeout: 30_000 });
-    await expect(terminal).toHaveAttribute("aria-pressed", "true");
-    await expect(terminal).toBeFocused();
+    await terminal.click();
+    await checkTerminalSwitch();
     await group.screenshot({
       path: `.dev-runtime/mode-buttons/terminal-${width}.png`,
     });
-    await terminal.press("End");
-    const codex = group.getByRole("button", { name: "Codex", exact: true });
-    await expect(codex).toBeVisible({ timeout: 30_000 });
-    await expect(codex).toHaveAttribute("aria-pressed", "true");
-    await expect(codex).toBeFocused();
-    await expect(group.getByRole("switch")).toHaveCount(0);
-    await group.screenshot({
-      path: `.dev-runtime/mode-buttons/codex-${width}.png`,
-    });
-    await codex.press("Home");
-    await expect(
-      group.getByRole("button", { name: "会话", exact: true }),
-    ).toBeFocused();
-    await expect(editor).toContainText("三个按钮切换后保留的草稿");
+    await terminal.press("Home");
+    await expect(session).toBeFocused();
+    await session.press("End");
+    await checkTerminalSwitch();
+    await session.click();
+    await expect(session).toBeFocused();
+    await expect(editor).toContainText("切换模式后保留的草稿");
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
   }
+  await expect(page.locator(".codex-mode, .chatgpt-mode")).toHaveCount(0);
   expect(errors).toEqual([]);
 });

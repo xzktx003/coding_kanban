@@ -9,6 +9,12 @@ body:has(.workbench-shell) {
   overflow: hidden;
   --workspace-height: var(--app-height);
 }
+@media (max-width: 767px), (pointer: coarse) {
+  .workbench-shell[data-mode="session"] {
+    /* The app height measures the visible area, which can start below the layout top. */
+    height: calc(var(--app-height) + var(--app-viewport-offset-top));
+  }
+}
 .workbench-header {
   display: flex;
   align-items: center;
@@ -76,6 +82,21 @@ body:has(.workbench-shell) {
   overflow: hidden;
   color: var(--foreground, #f4f1ea);
   background: var(--background, #20211d);
+}
+.session-mode.light {
+  color: var(--foreground, #3b3b3b);
+  background: var(--background, #fff);
+}
+.session-mode.light .workbench-state {
+  color: var(--muted-foreground, #5c5c5c);
+}
+.session-mode.light .workbench-state h2,
+.session-mode.light .workbench-state button {
+  color: var(--foreground, #3b3b3b);
+}
+.session-mode.light .workbench-state button {
+  background: var(--card, #f5f5f3);
+  border-color: var(--border, #3b3b3b24);
 }
 .workbench-terminal[hidden],
 .session-mode[hidden] {

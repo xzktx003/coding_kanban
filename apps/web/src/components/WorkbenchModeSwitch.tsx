@@ -7,11 +7,10 @@ type Props = {
   disabled?: boolean;
 };
 
-const modes: Array<{ mode: WorkbenchMode; label: string }> = [
+const modes = [
   { mode: "session", label: "会话" },
   { mode: "terminal", label: "终端" },
-  { mode: "codex", label: "Codex" },
-];
+] as const;
 
 export function WorkbenchModeSwitch({
   mode,

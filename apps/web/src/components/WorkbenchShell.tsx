@@ -21,6 +21,8 @@ import {
   workbenchModeUrl,
   type WorkbenchMode,
 } from "../lib/workbench-mode";
+import { ThemeProvider } from "../session-mode/contexts/ThemeContext";
+import { startThemeStorageSync } from "../session-mode/stores/settings/useThemeStore";
 import "../workbench.css";
 import { recordWorkbenchCrash } from "../session-mode/services/workbenchCrashDiagnostic";
 
@@ -98,17 +100,18 @@ export function WorkbenchShell() {
   const [codexVisited, setCodexVisited] = useState(mode === "codex");
   const [chatgptVisited, setChatgptVisited] = useState(mode === "chatgpt");
   const restoreModeFocus = useRef(false);
+  useEffect(startThemeStorageSync, []);
   useEffect(() => {
     if (!restoreModeFocus.current) return;
+    if (mode !== "session" && mode !== "terminal") {
+      restoreModeFocus.current = false;
+      return;
+    }
+    const selector =
+      mode === "terminal"
+        ? '.workbench-terminal:not([hidden]) :is(.mode-switch-label[data-choice="terminal"], .phone-terminal-open-sidebar)'
+        : '.session-mode:not([hidden]) .mode-switch-label[data-choice="session"]';
     const focusSwitch = () => {
-      const selector =
-        mode === "terminal"
-          ? '.workbench-terminal:not([hidden]) .mode-switch-label[data-choice="terminal"]'
-          : mode === "session"
-            ? '.session-mode:not([hidden]) .mode-switch-label[data-choice="session"]'
-            : mode === "codex"
-              ? ".codex-mode:not([hidden]) .mode-switch-codex"
-              : ".chatgpt-mode:not([hidden]) .mode-switch-chatgpt";
       const target = document.querySelector<HTMLButtonElement>(selector);
       if (!target) return false;
       target.focus({ preventScroll: true });
@@ -236,29 +239,31 @@ export function WorkbenchShell() {
         )}
       </div>
       {sessionVisited && (
-        <div
-          className="session-mode dark"
-          hidden={mode !== "session"}
-          inert={mode !== "session"}
-        >
-          <WorkbenchBoundary
-            modeName="会话"
-            onTerminal={() => select("terminal")}
+        <ThemeProvider>
+          <div
+            className="session-mode"
+            hidden={mode !== "session"}
+            inert={mode !== "session"}
           >
-            <Suspense
-              fallback={
-                <div className="workbench-state" role="status">
-                  正在加载会话工作台…
-                  <button onClick={() => select("terminal")}>
-                    切换到终端模式
-                  </button>
-                </div>
-              }
+            <WorkbenchBoundary
+              modeName="会话"
+              onTerminal={() => select("terminal")}
             >
-              <SessionApp active={mode === "session"} onModeChange={select} />
-            </Suspense>
-          </WorkbenchBoundary>
-        </div>
+              <Suspense
+                fallback={
+                  <div className="workbench-state" role="status">
+                    正在加载会话工作台…
+                    <button onClick={() => select("terminal")}>
+                      切换到终端模式
+                    </button>
+                  </div>
+                }
+              >
+                <SessionApp active={mode === "session"} onModeChange={select} />
+              </Suspense>
+            </WorkbenchBoundary>
+          </div>
+        </ThemeProvider>
       )}
       {codexVisited && (
         <div

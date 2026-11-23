@@ -82,6 +82,8 @@ const openSessions = (page: Page) =>
   page.getByRole("button", { name: "打开会话列表", exact: true });
 const send = (page: Page) =>
   page.getByRole("button", { name: "发送", exact: true });
+const modeSwitch = (page: Page) =>
+  page.getByRole("group", { name: "工作模式" });
 
 test.use({
   viewport: { width: 390, height: 844 },
@@ -89,7 +91,7 @@ test.use({
   isMobile: true,
 });
 
-test("switches from a mobile bookmark to Session mode and restores the terminal target and draft", async ({
+test("switches modes from the phone drawer and restores the terminal target, draft and opener focus", async ({
   page,
 }) => {
   await mockTerminals(page);
@@ -98,15 +100,21 @@ test("switches from a mobile bookmark to Session mode and restores the terminal 
   );
   await page.goto("/?view=mobile");
   const terminalMode = page.locator(".workbench-terminal");
-  await expect(
-    terminalMode.getByRole("group", { name: "工作模式" }),
-  ).toBeVisible();
   await field(page).fill("mobile mode switch draft");
+  await expect(modeSwitch(page)).toHaveCount(0);
   await expect(terminalMode.locator(".xterm-helper-textarea")).toHaveAttribute(
     "tabindex",
     "-1",
   );
-  await terminalMode.getByRole("button", { name: "会话", exact: true }).click();
+  await openSessions(page).click();
+  const drawer = page.getByRole("dialog", { name: "会话" });
+  const drawerModes = drawer.getByRole("group", { name: "工作模式" });
+  await expect(drawerModes).toBeVisible();
+  await expect(
+    drawerModes.getByRole("button", { name: "终端", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(drawerModes.getByRole("button")).toHaveText(["会话", "终端"]);
+  await drawerModes.getByRole("button", { name: "会话", exact: true }).click();
   const sessionMode = page.locator(".workbench-shell > .session-mode");
   await expect(sessionMode).toBeVisible();
   await expect(terminalMode).toBeHidden();
@@ -121,9 +129,9 @@ test("switches from a mobile bookmark to Session mode and restores the terminal 
   await expect(page.locator(".xterm-rows")).toContainText(
     "alpha output line 99",
   );
-  await expect(
-    terminalMode.getByRole("button", { name: "终端", exact: true }),
-  ).toBeFocused();
+  await expect(drawer).toHaveCount(0);
+  await expect(modeSwitch(page)).toHaveCount(0);
+  await expect(openSessions(page)).toBeFocused();
 });
 
 test("phone groups support search, create, rename, move and explicit delete across devices", async ({
@@ -275,7 +283,9 @@ test("both old bookmarks and the bare mobile route load a single terminal", asyn
   for (const url of [
     "/?view=mobile",
     "/m?layout=wide",
+    "/?layout=wide",
     "/?layout=narrow",
+    "/?view=mobile&layout=narrow",
   ]) {
     await page.goto(url);
     await expect(field(page)).toBeVisible({ timeout: 4000 });
@@ -361,17 +371,40 @@ test("uses a modal drawer on a phone and docks it on unfolding, without remounti
   await page.setViewportSize({ width: 672, height: 780 });
   await expect(picker(page)).toBeVisible();
   await expect(drawer).toHaveCount(0);
+  const sidebar = page.getByRole("complementary", { name: "会话" });
+  const collapse = sidebar.getByRole("button", {
+    name: "收起会话列表",
+    exact: true,
+  });
+  const mainHeader = page.locator(".phone-terminal-chrome");
+  const sidebarModes = sidebar.getByRole("group", { name: "工作模式" });
+  await expect(sidebarModes).toBeVisible();
+  const modeBounds = (await sidebarModes.boundingBox())!;
+  const lastModeBounds = (await sidebarModes
+    .getByRole("button")
+    .last()
+    .boundingBox())!;
+  expect(
+    modeBounds.x + modeBounds.width - lastModeBounds.x - lastModeBounds.width,
+  ).toBeLessThan(4);
+  await expect(mainHeader.getByRole("group", { name: "工作模式" })).toHaveCount(
+    0,
+  );
+  await expect(collapse).toBeVisible();
+  await expect(
+    mainHeader.getByRole("button", { name: "更多操作" }),
+  ).toBeVisible();
+  expect((await mainHeader.boundingBox())!.height).toBeLessThanOrEqual(56);
   const activePane = page.locator(".mobile-terminal-surface");
   await expect
     .poll(async () => (await activePane.boundingBox())?.x)
     .toBeGreaterThanOrEqual(216);
   await expect(page.locator(".xterm[data-mount-marker=first]")).toHaveCount(1);
   expect(sockets.length).toBe(connections);
-  await page
-    .getByRole("button", { name: "收起会话列表", exact: true })
-    .first()
-    .click();
+  await collapse.click();
   await expect(picker(page)).toHaveCount(0);
+  await expect(modeSwitch(page)).toHaveCount(0);
+  await expect(openSessions(page)).toBeFocused();
   await expect
     .poll(async () => (await activePane.boundingBox())?.x)
     .toBeLessThan(24);
@@ -381,6 +414,7 @@ test("uses a modal drawer on a phone and docks it on unfolding, without remounti
   await expect(picker(page)).toHaveCount(0);
   await openSessions(page).click();
   await expect(picker(page)).toBeVisible();
+  await expect(collapse).toBeFocused();
   await expect(field(page)).toHaveValue("Alpha 的草稿");
   await expect(page.locator(".xterm[data-mount-marker=first]")).toHaveCount(1);
   expect(sockets.length).toBe(connections);
@@ -662,6 +696,8 @@ test("puts both terminal and composer beyond a reported hinge and supports empty
   const surface = await page.locator(".mobile-terminal-surface").boundingBox();
   expect(sidebar!.x + sidebar!.width).toBeLessThanOrEqual(330);
   expect(surface!.x).toBeGreaterThanOrEqual(360);
+  const modes = (await modeSwitch(page).boundingBox())!;
+  expect(modes.x + modes.width).toBeLessThanOrEqual(330);
   await expect(field(page)).toBeDisabled();
   await page.getByRole("button", { name: "收起会话列表", exact: true }).click();
   await expect(picker(page)).toHaveCount(0);
@@ -784,6 +820,7 @@ test("keeps multiple output rows and the send action above a short landscape key
   const button = (await send(page).boundingBox())!;
   expect(button.y + button.height).toBeLessThanOrEqual(220);
   await expect(page.getByRole("group", { name: "工作模式" })).toBeVisible();
+  await expect(sessionContext).toBeVisible();
   await page.evaluate(() => {
     const viewport = window.visualViewport!;
     Reflect.deleteProperty(viewport, "height");

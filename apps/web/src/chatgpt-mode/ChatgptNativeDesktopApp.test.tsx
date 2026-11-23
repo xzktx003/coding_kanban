@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import ChatgptNativeDesktopApp from "./ChatgptNativeDesktopApp";
 
@@ -28,13 +28,15 @@ it("uses only the fixed same-origin viewer and retains its document across mode 
   expect(screen.getByTitle("ChatGPT 原生桌面")).toBe(frame);
 });
 
-it("keeps the three visible mode choices without sending a desktop operation", () => {
+it("shows session and terminal navigation without sending a desktop operation", () => {
   const change = vi.fn();
   render(<ChatgptNativeDesktopApp active onModeChange={change} />);
-  for (const name of ["会话", "终端", "Codex"])
-    expect(screen.getByRole("button", { name })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "ChatGPT" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "终端" }));
+  const modes = within(screen.getByRole("group", { name: "工作模式" }));
+  expect(modes.getAllByRole("button").map((button) => button.textContent)).toEqual([
+    "会话",
+    "终端",
+  ]);
+  fireEvent.click(modes.getByRole("button", { name: "终端" }));
   expect(change).toHaveBeenCalledWith("terminal");
 });
 

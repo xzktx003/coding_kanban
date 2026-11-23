@@ -827,11 +827,27 @@
     min-width: 44px !important;
   }
 }
-@media (max-width: 767px) {
+@media (max-width: 767px), (pointer: coarse) {
   .session-mode:not([hidden]) {
-    height: var(--session-visual-height, 100dvh);
-    max-height: var(--session-visual-height, 100dvh);
+    max-height: calc(
+      var(--session-visual-height, var(--app-height)) + var(--session-visual-top, 0px)
+    );
   }
+  .session-mode .session-workbench {
+    padding-bottom: max(
+      0px,
+      calc(env(safe-area-inset-bottom, 0px) - var(--session-keyboard-inset, 0px))
+    );
+  }
+  .session-mode .session-composer-menu {
+    max-height: min(
+      480px,
+      calc(var(--session-visual-height, 100dvh) * 0.65),
+      var(--radix-popover-content-available-height, 65dvh)
+    );
+  }
+}
+@media (max-width: 767px) {
   .session-mode .session-composer-sheet {
     top: auto;
     bottom: var(--session-keyboard-inset, 0px);
@@ -951,12 +967,6 @@
   flex-shrink: 0;
   align-self: center;
   margin: 8px;
-}
-@media (pointer: coarse) {
-  .session-mode:not([hidden]) {
-    height: var(--session-visual-height, 100dvh);
-    max-height: var(--session-visual-height, 100dvh);
-  }
 }
 @media (max-width: 767px) {
   .session-mode

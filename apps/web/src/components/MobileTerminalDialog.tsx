@@ -1,29 +1,32 @@
-import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 
 export function MobileTerminalDialog({
   title,
   drawer = false,
+  headerContent,
   onClose,
   children,
 }: {
   title: string;
   drawer?: boolean;
+  headerContent?: ReactNode;
   onClose: () => void;
   children: ReactNode;
 }) {
-  const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current!;
     dialog.showModal();
+    if (drawer) closeButton.current?.focus({ preventScroll: true });
     return () => dialog.close();
-  }, []);
+  }, [drawer]);
 
   return (
     <dialog
-      aria-labelledby={titleId}
+      aria-label={title}
       className={
         drawer
           ? "phone-terminal-dialog phone-terminal-dialog--drawer"
@@ -48,11 +51,12 @@ export function MobileTerminalDialog({
       }}
     >
       <div className="phone-terminal-panel-header">
-        <strong id={titleId}>{title}</strong>
+        {headerContent ?? <strong>{title}</strong>}
         <button
           aria-label={drawer ? "关闭会话列表" : `关闭${title}`}
           className="phone-terminal-icon"
           onClick={onClose}
+          ref={closeButton}
           type="button"
         >
           <X size={20} aria-hidden />

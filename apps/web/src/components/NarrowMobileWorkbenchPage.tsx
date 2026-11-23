@@ -3,9 +3,11 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 
@@ -383,7 +385,9 @@ export function NarrowMobileWorkbenchPage({
   const [collapsedAttentionGroups, setCollapsedAttentionGroups] = useState<
     Set<MobileAttentionGroup>
   >(() => new Set());
-  const switcherButton = useRef<HTMLButtonElement>(null);
+  const openSidebarButton = useRef<HTMLButtonElement>(null);
+  const collapseSidebarButton = useRef<HTMLButtonElement>(null);
+  const moveSidebarFocus = useRef(false);
   const scrollOffsets = useRef(new Map<string, number>());
   const [inputActivity, setInputActivity] = useState<{
     sessionId: string;
@@ -494,6 +498,19 @@ export function NarrowMobileWorkbenchPage({
   const frame = docked
     ? mobileLayout.layout.frame
     : mobileLayout.layout.terminal;
+  useLayoutEffect(() => {
+    if (!moveSidebarFocus.current) return;
+    moveSidebarFocus.current = false;
+    const nextButton = docked ? collapseSidebarButton : openSidebarButton;
+    nextButton.current?.focus({ preventScroll: true });
+  }, [docked]);
+
+  const toggleSidebar = (event: MouseEvent<HTMLButtonElement>) => {
+    event.currentTarget.focus({ preventScroll: true });
+    moveSidebarFocus.current = mobileLayout.layout.dockable;
+    mobileLayout.toggle();
+  };
+
   const shortcutsOpen = keysOverride ?? mobileLayout.keyboardOpen;
   useEffect(() => {
     if (!mobileLayout.keyboardOpen && keysOverride === false)
@@ -579,7 +596,18 @@ export function NarrowMobileWorkbenchPage({
         {docked && (
           <aside aria-label="会话" className="phone-terminal-sidebar">
             <div className="phone-terminal-panel-header">
-              <strong>会话</strong>
+              {modeNavigation ?? <strong>会话</strong>}
+              <button
+                aria-controls="mobile-session-picker-list"
+                aria-expanded="true"
+                aria-label="收起会话列表"
+                className="phone-terminal-icon"
+                onClick={toggleSidebar}
+                ref={collapseSidebarButton}
+                type="button"
+              >
+                <PanelLeftClose size={20} aria-hidden />
+              </button>
             </div>
             {sessionList()}
           </aside>
@@ -588,34 +616,87 @@ export function NarrowMobileWorkbenchPage({
           {!sessionFilesOpen && (
             <header className="phone-terminal-chrome">
               <div className="phone-terminal-header">
-                {terminalVisible ? (
+                {terminalVisible && !docked && (
                   <button
-                    aria-controls={sidebarVisible ? "mobile-session-picker-list" : undefined}
+                    aria-controls={
+                      sidebarVisible ? "mobile-session-picker-list" : undefined
+                    }
                     aria-expanded={sidebarVisible}
-                    aria-label={sidebarVisible ? "收起会话列表" : "打开会话列表"}
-                    className="phone-terminal-icon"
-                    onClick={(event) => {
-                      event.currentTarget.focus({ preventScroll: true });
-                      mobileLayout.toggle();
-                    }}
-                    ref={switcherButton}
+                    aria-label="打开会话列表"
+                    className="phone-terminal-icon phone-terminal-open-sidebar"
+                    onClick={toggleSidebar}
+                    ref={openSidebarButton}
                     type="button"
                   >
-                    {sidebarVisible ? <PanelLeftClose size={20} aria-hidden /> : <Menu size={20} aria-hidden />}
-                  </button>
-                ) : (
-                  <button
-                    className="phone-terminal-back"
-                    type="button"
-                    onClick={() => navigate("session")}
-                  >
-                    返回终端
+                    <Menu size={20} aria-hidden />
                   </button>
                 )}
-                {modeNavigation}
+                {!terminalVisible && (
+                  <>
+                    <button
+                      className="phone-terminal-back"
+                      type="button"
+                      onClick={() => navigate("session")}
+                    >
+                      返回终端
+                    </button>
+                    {modeNavigation}
+                  </>
+                )}
+                {terminalVisible && activeSession && (
+                  <div className="phone-terminal-context">
+                    {docked && <Terminal size={17} aria-hidden />}
+                    <div className="phone-terminal-identity">
+                      <strong title={activeSession.displayName}>
+                        {activeSession.displayName}
+                      </strong>
+                      <span
+                        className="phone-terminal-status"
+                        data-phase={phase}
+                        data-state={
+                          activeSession.hasUnreadCompletion
+                            ? "review"
+                            : activeSession.interactionState
+                        }
+                      >
+                        {phase === "reconnecting"
+                          ? "重连中"
+                          : getMobileSessionStateLabel(activeSession)}
+                      </span>
+                    </div>
+                    {tmux && (
+                      <button
+                        aria-label="通过触控操作 tmux"
+                        aria-pressed={touchControlsTmux}
+                        className="phone-terminal-touch-mode"
+                        onClick={() => {
+                          if (!sessionId) return;
+                          setTouchError(null);
+                          setTouchHistorySessionId(
+                            touchControlsTmux ? sessionId : null,
+                          );
+                          if (!touchControlsTmux) noteInput(sessionId);
+                        }}
+                        title={
+                          touchControlsTmux
+                            ? "切到终端历史滚动"
+                            : "切到 tmux 点击和滚动"
+                        }
+                        type="button"
+                      >
+                        {touchControlsTmux ? (
+                          <Hand size={15} aria-hidden />
+                        ) : (
+                          <History size={15} aria-hidden />
+                        )}
+                        {touchControlsTmux ? "操作 tmux" : "翻看历史"}
+                      </button>
+                    )}
+                  </div>
+                )}
                 <button
                   aria-label="更多操作"
-                  className="phone-terminal-icon"
+                  className="phone-terminal-icon phone-terminal-more"
                   onClick={(event) => {
                     event.currentTarget.focus({ preventScroll: true });
                     setActionsOpen(true);
@@ -625,43 +706,6 @@ export function NarrowMobileWorkbenchPage({
                   <Ellipsis size={21} aria-hidden />
                 </button>
               </div>
-              {terminalVisible && activeSession && (
-                <div className="phone-terminal-context">
-                  <Terminal size={17} aria-hidden />
-                  <div className="phone-terminal-identity">
-                    <strong title={activeSession.displayName}>{activeSession.displayName}</strong>
-                    <span
-                      className="phone-terminal-status"
-                      data-phase={phase}
-                      data-state={
-                        activeSession.hasUnreadCompletion
-                          ? "review"
-                          : activeSession.interactionState
-                      }
-                    >
-                      {phase === "reconnecting" ? "重连中" : getMobileSessionStateLabel(activeSession)}
-                    </span>
-                  </div>
-                  {tmux && (
-                    <button
-                      aria-label="通过触控操作 tmux"
-                      aria-pressed={touchControlsTmux}
-                      className="phone-terminal-touch-mode"
-                      onClick={() => {
-                        if (!sessionId) return;
-                        setTouchError(null);
-                        setTouchHistorySessionId(touchControlsTmux ? sessionId : null);
-                        if (!touchControlsTmux) noteInput(sessionId);
-                      }}
-                      title={touchControlsTmux ? "切到终端历史滚动" : "切到 tmux 点击和滚动"}
-                      type="button"
-                    >
-                      {touchControlsTmux ? <Hand size={15} aria-hidden /> : <History size={15} aria-hidden />}
-                      {touchControlsTmux ? "操作 tmux" : "翻看历史"}
-                    </button>
-                  )}
-                </div>
-              )}
             </header>
           )}
 
@@ -890,7 +934,7 @@ export function NarrowMobileWorkbenchPage({
                             {!sidebarVisible && (
                               <button
                                 className="phone-terminal-back"
-                                onClick={() => switcherButton.current?.click()}
+                                onClick={() => openSidebarButton.current?.click()}
                                 type="button"
                               >
                                 查看会话列表
@@ -957,7 +1001,12 @@ export function NarrowMobileWorkbenchPage({
       </div>
 
       {sidebarVisible && !docked && (
-        <MobileTerminalDialog drawer title="会话" onClose={closeDrawer}>
+        <MobileTerminalDialog
+          drawer
+          title="会话"
+          headerContent={modeNavigation}
+          onClose={closeDrawer}
+        >
           {sessionList()}
         </MobileTerminalDialog>
       )}

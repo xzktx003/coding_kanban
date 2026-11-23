@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  parseWorkbenchMode,
-  resolveWorkbenchMode,
-  workbenchModeUrl,
-} from "./workbench-mode";
+import { resolveWorkbenchMode, workbenchModeUrl } from "./workbench-mode";
 
 test("explicit mode takes precedence over the saved mode", () => {
   assert.equal(resolveWorkbenchMode("?mode=terminal", "session"), "terminal");
@@ -13,30 +9,32 @@ test("explicit mode takes precedence over the saved mode", () => {
   assert.equal(resolveWorkbenchMode("?other=1", "session"), "session");
 });
 
-test("Codex deep links and device preferences select the third workbench", () => {
+test("Codex deep links can open the hidden workbench", () => {
   assert.equal(resolveWorkbenchMode("?mode=codex", "session"), "codex");
-  assert.equal(resolveWorkbenchMode("?mode=terminal", "codex"), "terminal");
-  assert.equal(resolveWorkbenchMode("?mode=unknown", "codex"), "codex");
-  assert.equal(parseWorkbenchMode("codex"), "codex");
   assert.equal(
     workbenchModeUrl("/mobile?session=abc&mode=session#details", "codex"),
     "/mobile?session=abc&mode=codex#details",
   );
 });
 
-test("ChatGPT deep links and device preferences select the fourth workbench", () => {
+test("ChatGPT deep links can open the hidden workbench", () => {
   assert.equal(resolveWorkbenchMode("?mode=chatgpt", "session"), "chatgpt");
-  assert.equal(resolveWorkbenchMode("?mode=terminal", "chatgpt"), "terminal");
-  assert.equal(resolveWorkbenchMode("?mode=unknown", "chatgpt"), "chatgpt");
-  assert.equal(parseWorkbenchMode("chatgpt"), "chatgpt");
   assert.equal(
     workbenchModeUrl("/mobile?session=abc&mode=codex#details", "chatgpt"),
     "/mobile?session=abc&mode=chatgpt#details",
   );
 });
 
+test("saved hidden modes fall back to terminal without an explicit link", () => {
+  for (const saved of ["codex", "chatgpt"]) {
+    assert.equal(resolveWorkbenchMode("", saved), "terminal");
+    assert.equal(resolveWorkbenchMode("?mode=unknown", saved), "terminal");
+    assert.equal(resolveWorkbenchMode("?mode=session", saved), "session");
+  }
+});
+
 test("invalid persisted or URL values fall back safely", () => {
-  assert.equal(parseWorkbenchMode("unknown"), "terminal");
+  assert.equal(resolveWorkbenchMode("", "unknown"), "terminal");
   assert.equal(resolveWorkbenchMode("?mode=unknown", "session"), "session");
   assert.equal(resolveWorkbenchMode("", null), "terminal");
 });

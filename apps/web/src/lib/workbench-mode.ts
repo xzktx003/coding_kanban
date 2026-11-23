@@ -3,23 +3,21 @@ import { isMobileWorkbenchLocation } from "./mobile-workbench-route";
 export type WorkbenchMode = "terminal" | "session" | "codex" | "chatgpt";
 export const WORKBENCH_MODE_KEY = "coding-kanban-workbench-mode-v1";
 
-export function parseWorkbenchMode(value: string | null): WorkbenchMode {
-  return value === "session" || value === "codex" || value === "chatgpt"
-    ? value
-    : "terminal";
-}
-
 export function resolveWorkbenchMode(
   search: string,
   saved: string | null,
 ): WorkbenchMode {
   const explicit = new URLSearchParams(search).get("mode");
-  return explicit === "session" ||
+  if (
+    explicit === "session" ||
     explicit === "terminal" ||
     explicit === "codex" ||
     explicit === "chatgpt"
-    ? explicit
-    : parseWorkbenchMode(saved);
+  ) {
+    return explicit;
+  }
+  // Hidden workbenches remain available through explicit links only.
+  return saved === "session" ? "session" : "terminal";
 }
 
 export function workbenchModeUrl(path: string, mode: WorkbenchMode): string {

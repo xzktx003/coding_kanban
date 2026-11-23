@@ -115,7 +115,12 @@ html.mobile-terminal-route body {
   padding-top: max(3px, env(safe-area-inset-top));
 }
 
-.phone-terminal-chrome .workbench-mode-switch {
+.phone-terminal-panel-header:has(> .workbench-mode-switch) {
+  flex-wrap: wrap;
+  padding-inline: max(8px, env(safe-area-inset-left)) 8px;
+}
+
+.phone-terminal-page .workbench-mode-switch {
   --mode-switch-text: var(--phone-text);
   --mode-switch-muted: var(--phone-muted);
   --mode-switch-accent: var(--phone-accent);
@@ -125,8 +130,16 @@ html.mobile-terminal-route body {
   padding: 0;
 }
 
+.phone-terminal-panel-header > .workbench-mode-switch {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  width: 150px;
+  height: 46px;
+}
+
 .workbench-shell
-  .phone-terminal-header
+  .phone-terminal-page
   .workbench-mode-switch
   .mode-switch-label {
   min-width: 48px;
@@ -135,27 +148,33 @@ html.mobile-terminal-route body {
 }
 
 .workbench-shell
-  .phone-terminal-header
-  .mode-switch-label[aria-pressed="true"] {
+  .phone-terminal-panel-header
+  .workbench-mode-switch
+  .mode-switch-label {
+  width: 100%;
+  padding: 0 4px;
+}
+
+.workbench-shell .phone-terminal-page .mode-switch-label[aria-pressed="true"] {
   background: var(--phone-selected);
   box-shadow: inset 0 -2px var(--phone-accent);
 }
 
 .phone-terminal-context {
   display: flex;
+  flex: 1 1 0;
   min-width: 0;
-  min-height: 45px;
   align-items: center;
   gap: 8px;
-  padding: 0 max(8px, env(safe-area-inset-right)) 2px
-    max(12px, env(safe-area-inset-left));
 }
 
 .phone-terminal-context > svg {
   flex: 0 0 auto;
-  align-self: flex-start;
-  margin-top: 4px;
   color: var(--phone-accent);
+}
+
+.phone-terminal-more {
+  margin-inline-start: auto;
 }
 
 .phone-terminal-identity {
@@ -263,6 +282,7 @@ html.mobile-terminal-route body {
 }
 
 .phone-terminal-header > .phone-terminal-icon,
+.phone-terminal-sidebar .phone-terminal-panel-header > .phone-terminal-icon,
 .phone-terminal-input-row > .phone-terminal-icon {
   border-color: var(--phone-control-border);
   background: var(--phone-raised);
@@ -423,10 +443,6 @@ html.mobile-terminal-route body {
 }
 
 @container phone-terminal-main (max-height: 260px) {
-  .phone-terminal-page[data-keyboard-open] .phone-terminal-context {
-    display: none;
-  }
-
   .phone-terminal-content .mobile-terminal-frame {
     padding-block-start: 0;
   }

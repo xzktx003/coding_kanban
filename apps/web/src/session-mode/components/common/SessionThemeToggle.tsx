@@ -1,19 +1,11 @@
 import { Moon, Sun } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import { useResolvedSessionTheme } from "../../contexts/ThemeContext";
 import { useThemeStore } from "../../stores/settings/useThemeStore";
 import { DropdownMenuItem } from "../ui/dropdown-menu";
-const subscribe = (notify: () => void) => {
-  const media = window.matchMedia("(prefers-color-scheme: dark)");
-  media.addEventListener("change", notify);
-  return () => media.removeEventListener("change", notify);
-};
-const getSystemDark = () =>
-  window.matchMedia("(prefers-color-scheme: dark)").matches;
 function useThemeControl() {
   const theme = useThemeStore((s) => s.theme);
   const toggle = useThemeStore((s) => s.toggleTheme);
-  const systemDark = useSyncExternalStore(subscribe, getSystemDark, () => true);
-  const dark = theme === "system" ? systemDark : theme === "dark";
+  const dark = useResolvedSessionTheme(theme) === "dark";
   const label = dark ? "切换为浅色模式" : "切换为深色模式";
   return { dark, label, toggle };
 }

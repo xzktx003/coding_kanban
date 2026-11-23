@@ -1,5 +1,10 @@
 import { useSessionTypography } from "@session/hooks/useSessionTypography";
-import React, { type ReactNode, useEffect, useState } from "react";
+import React, {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useSyncExternalStore,
+} from "react";
 import {
   type Accent,
   type Theme,
@@ -25,6 +30,23 @@ const ThemeContext = React.createContext<ThemeContextType | undefined>(
   undefined,
 );
 
+const systemThemeQuery = "(prefers-color-scheme: dark)";
+const getSystemDark = () => window.matchMedia(systemThemeQuery).matches;
+function subscribeSystemTheme(onChange: () => void) {
+  const media = window.matchMedia(systemThemeQuery);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+export function useResolvedSessionTheme(theme: Theme): "light" | "dark" {
+  const systemDark = useSyncExternalStore(
+    subscribeSystemTheme,
+    getSystemDark,
+    () => true,
+  );
+  return theme === "system" ? (systemDark ? "dark" : "light") : theme;
+}
+
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const inherited = React.useContext(ThemeContext);
   return inherited ? <>{children}</> : <ThemeRoot>{children}</ThemeRoot>;
@@ -43,33 +65,9 @@ export function ThemeRoot({ children }: { children: ReactNode }) {
     setStarfield,
     setBackgroundImage,
   } = useThemeStore();
-  const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">(() =>
-    theme === "system"
-      ? window.matchMedia("(prefers-color-scheme: dark)").matches
-        ? "dark"
-        : "light"
-      : theme,
-  );
+  const resolvedTheme = useResolvedSessionTheme(theme);
 
-  useEffect(() => {
-    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-
-    const updateResolvedTheme = () => {
-      if (theme === "system") {
-        setResolvedTheme(mediaQuery.matches ? "dark" : "light");
-      } else {
-        setResolvedTheme(theme);
-      }
-    };
-
-    updateResolvedTheme();
-
-    const handler = () => updateResolvedTheme();
-    mediaQuery.addEventListener("change", handler);
-    return () => mediaQuery.removeEventListener("change", handler);
-  }, [theme]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     const roots = [
       ...document.querySelectorAll<HTMLElement>(".session-mode, .codex-mode"),
     ];

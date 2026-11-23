@@ -1,25 +1,29 @@
-import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { create } from "zustand";
+import {
+  createPerFieldStorage,
+  createStorageSync,
+  oneOf,
+} from "@session/lib/perFieldStorage";
 
-// Light/dark mode
-export type Theme = 'light' | 'dark' | 'system';
-
-// Accent color theme
+export type Theme = "light" | "dark" | "system";
 export type Accent =
-  | 'default'
-  | 'ghibli'
-  | 'black'
-  | 'pink'
-  | 'blue'
-  | 'green'
-  | 'purple'
-  | 'orange';
+  | "default"
+  | "ghibli"
+  | "black"
+  | "pink"
+  | "blue"
+  | "green"
+  | "purple"
+  | "orange";
 
-interface ThemeState {
+interface ThemePreferences {
   theme: Theme;
   accent: Accent;
   starfield: boolean;
   backgroundImage: string | null;
+}
+
+interface ThemeState extends ThemePreferences {
   setTheme: (theme: Theme) => void;
   toggleTheme: () => void;
   setAccent: (accent: Accent) => void;
@@ -27,38 +31,65 @@ interface ThemeState {
   setBackgroundImage: (backgroundImage: string | null) => void;
 }
 
-export const useThemeStore = create<ThemeState>()(
-  persist(
-    (set) => ({
-      theme: 'dark',
-      accent: 'default',
-      starfield: false,
-      backgroundImage: null,
-      setTheme: (theme: Theme) => set({ theme }),
-      toggleTheme: () =>
-        set((state) => {
-          if (state.theme === 'system') {
-            const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-            return { theme: isDark ? 'light' : 'dark' };
-          }
-          return { theme: state.theme === 'dark' ? 'light' : 'dark' };
-        }),
-      setAccent: (accent: Accent) => set({ accent }),
-      setStarfield: (starfield: boolean) => set({ starfield }),
-      setBackgroundImage: (backgroundImage: string | null) => set({ backgroundImage }),
-    }),
-    {
-      name: 'kanban.session.theme-storage',
-      version: 1,
-      migrate: (persistedState, version) => {
-        const state = persistedState as Partial<ThemeState>;
-        // v0 shipped the Ghibli scene as the default; most users never picked it,
-        // so move them to the plain default. It stays one click away in Settings.
-        if (version < 1 && state.accent === 'ghibli') {
-          return { ...state, accent: 'default' } as ThemeState;
-        }
-        return state as ThemeState;
-      },
-    }
-  )
-);
+const storage = createPerFieldStorage<ThemePreferences>({
+  legacyKey: "kanban.session.theme-storage",
+  version: 1,
+  defaults: {
+    theme: "dark",
+    accent: "default",
+    starfield: false,
+    backgroundImage: null,
+  },
+  validators: {
+    theme: oneOf("light", "dark", "system"),
+    accent: oneOf(
+      "default",
+      "ghibli",
+      "black",
+      "pink",
+      "blue",
+      "green",
+      "purple",
+      "orange",
+    ),
+    starfield: (value) => typeof value === "boolean",
+    backgroundImage: (value) => value === null || typeof value === "string",
+  },
+  migrateLegacy(state, version) {
+    // Version 0 used Ghibli as the default accent.
+    return version < 1 && state.accent === "ghibli"
+      ? { ...state, accent: "default" }
+      : state;
+  },
+});
+
+export const useThemeStore = create<ThemeState>((set, get) => {
+  function choose(patch: Partial<ThemePreferences>) {
+    storage.save(patch);
+    set(patch);
+  }
+
+  return {
+    ...storage.readAll(),
+    setTheme: (theme) => choose({ theme }),
+    toggleTheme: () => {
+      const { theme } = get();
+      const dark =
+        theme === "system"
+          ? window.matchMedia("(prefers-color-scheme: dark)").matches
+          : theme === "dark";
+      choose({ theme: dark ? "light" : "dark" });
+    },
+    setAccent: (accent) => choose({ accent }),
+    setStarfield: (starfield) => choose({ starfield }),
+    setBackgroundImage: (backgroundImage) => choose({ backgroundImage }),
+  };
+});
+
+const sync = createStorageSync(() => {
+  const patch = storage.changes(useThemeStore.getState());
+  if (Object.keys(patch).length) useThemeStore.setState(patch);
+}, storage.owns);
+
+export const startThemeStorageSync = sync.start;
+import.meta.hot?.dispose(() => sync.detach());

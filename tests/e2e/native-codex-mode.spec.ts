@@ -35,16 +35,15 @@ test('native Codex single startup surface is interactive and survives workbench 
   expect(layout[0].hit).toBe(true);
   observing = true;
   const initial = await page.request.get('/api/native-codex/tabs'); expect(initial.ok()).toBe(true);
-  await workbench.getByRole('button', { name: '会话', exact: true }).click();
-  await expect(workbench).toBeHidden();
-  await page.locator('.session-mode').getByRole('button', { name: 'Codex', exact: true }).click();
-  await expect(workbench).toBeVisible();
-  expect(await original!.evaluate(element => element === document.querySelector('.codex-mode-frame'))).toBe(true);
-  await workbench.getByRole('button', { name: '终端', exact: true }).click();
-  await expect(workbench).toBeHidden();
-  await page.locator('.workbench-terminal').getByRole('button', { name: 'Codex', exact: true }).click();
-  await expect(workbench).toBeVisible();
-  expect(await original!.evaluate(element => element === document.querySelector('.codex-mode-frame'))).toBe(true);
+  for (const mode of ['会话', '终端']) {
+    // Preserve the deep link before the switch replaces the active history entry.
+    await page.evaluate(() => history.pushState(history.state, '', location.href));
+    await workbench.getByRole('button', { name: mode, exact: true }).click();
+    await expect(workbench).toBeHidden();
+    await page.goBack();
+    await expect(workbench).toBeVisible();
+    expect(await original!.evaluate(element => element === document.querySelector('.codex-mode-frame'))).toBe(true);
+  }
   for (const width of [390, 393, 430, 720, 1024, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(workbench.getByRole('tab')).toBeVisible();

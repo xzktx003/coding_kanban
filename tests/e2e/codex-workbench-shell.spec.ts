@@ -9,7 +9,7 @@ const nativePath = '/native-codex/static/out/vs/workbench/contrib/webview/browse
 async function fixture(page: Page, certificateFailure = false) {
   // This is a controlled native boundary. Chromium's ignoreHTTPSErrors does
   // not permit service-worker registration against the LAN's test certificate.
-  // Model the probe explicitly; the separate failure case still exercises TLS UI.
+  // Model the probe explicitly so the test can exercise each result.
   // Terminal mode must not subscribe to the live server when this synthetic
   // fixture switches modes; it only needs its local navigation shell.
   await page.addInitScript(() => {
@@ -28,7 +28,10 @@ async function fixture(page: Page, certificateFailure = false) {
   });
   await page.addInitScript(failed => {
     Object.defineProperty(navigator.serviceWorker, 'register', { configurable: true, value: async () => {
-      if (failed) throw new DOMException('An SSL certificate error occurred when fetching the script.', 'SecurityError');
+      if (failed) {
+        document.documentElement.dataset.fixtureWorkerProbe = 'failed';
+        throw new DOMException('An SSL certificate error occurred when fetching the script.', 'SecurityError');
+      }
       return { unregister: async () => true };
     } });
   }, certificateFailure);
@@ -144,10 +147,12 @@ for (const device of [
       await expect(draft.getByRole('textbox', { name: '原生草稿' })).toHaveValue('保留原生草稿');
       const modeSamples: number[] = [];
       for (let index = 0; index < 6; index++) {
+        // The switch replaces the current URL. Keep an explicit Codex history entry.
+        await page.evaluate(() => history.pushState(history.state, '', location.href));
         await page.locator('.codex-mode:not([hidden]) .mode-switch-terminal').click();
         await expect(page.locator('.workbench-shell')).toHaveAttribute('data-mode', 'terminal');
         const started = await page.evaluate(() => performance.now());
-        await page.locator('.workbench-terminal:not([hidden]) .mode-switch-codex').click();
+        await page.goBack();
         await expect(page.locator('.workbench-shell')).toHaveAttribute('data-mode', 'codex');
         await expect(secondNative).toHaveAttribute('data-kanban-native-interactive', 'true');
         modeSamples.push((await page.evaluate(() => performance.now())) - started);
@@ -217,12 +222,12 @@ test('global search reads collapsed projects and errors do not silently become e
   await expect(page.getByText('正在检索全部项目…')).toHaveCount(0);
 });
 
-test('certificate failure is classified before mounting the native host', async ({ page }) => {
+test('a failed parent certificate probe still lets the native host load', async ({ page }) => {
   await fixture(page, true);
   await page.goto('/?mode=codex');
-  await expect(page.getByRole('heading', { name: '浏览器尚未信任 HTTPS 证书' })).toBeVisible();
-  await expect(page.locator('.codex-mode-frame')).toHaveCount(0);
-  await page.screenshot({ path: test.info().outputPath('certificate-error.png') });
+  await expect(page.locator('html')).toHaveAttribute('data-fixture-worker-probe', 'failed');
+  await expect(page.locator('.codex-mode-frame')).toBeVisible();
+  await expect(page.getByRole('heading', { name: '浏览器尚未信任 HTTPS 证书' })).toHaveCount(0);
 });
 
 test('native host file picker stays visible and clickable above preserved chat frames', async ({ page }) => {

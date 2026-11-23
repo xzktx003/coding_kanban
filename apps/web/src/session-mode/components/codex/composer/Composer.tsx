@@ -20,7 +20,7 @@ import { contextForDelivery } from "./v2/selectionAnnotations";
 import { ComposerSheet } from "./v2/ComposerSheet";
 import { ComposerCommands } from "./v2/ComposerCommands";
 import { isLargePaste, insertAtSelection } from "./v2/content";
-import { Pencil, Code2, Search } from "lucide-react";
+import { Pencil, Code2, Search, Keyboard, Settings2 } from "lucide-react";
 import {
   followupService,
   followupParameters,
@@ -886,6 +886,8 @@ export function Composer({
                                         : "发送将引导当前任务"
                                       : "运行中"
                                     : "";
+  const openSettings = () => useLayoutStore.getState().setView("settings");
+  const openShortcuts = () => window.dispatchEvent(new Event("codex-open-keyboard-shortcuts"));
   return (
     <div
       className="session-codex-composer session-compact-composer session-native-composer"
@@ -894,7 +896,7 @@ export function Composer({
     >
       <div className="session-composer-header-tools">
         <RecentChatsMenu />
-        <ComposerHeaderMenu onSettings={() => useLayoutStore.getState().setView("settings")} onShortcuts={() => window.dispatchEvent(new Event("codex-open-keyboard-shortcuts"))} />
+        <ComposerHeaderMenu onSettings={openSettings} onShortcuts={openShortcuts} />
       </div>
       {currentThreadId && <ModelChangeNotice threadId={currentThreadId} />}
       <ComposerRail
@@ -1040,7 +1042,7 @@ export function Composer({
         onDragOverCapture={fileDrop.onDragOver}
         onDragLeaveCapture={fileDrop.onDragLeave}
         onDropCapture={fileDrop.onDrop}
-        className="session-composer-form pb-[env(safe-area-inset-bottom)]"
+        className="session-composer-form"
       >
         <FileMentionPopover
           input={inputValue}
@@ -1115,6 +1117,33 @@ export function Composer({
                   persistentMenu={renderConversationMenu}
                   actions={(close, conversationTrigger) => (
                     <>
+                      <div className="session-mobile-composer-actions">
+                        <RecentChatsMenu closeComposerMenu={close} />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="min-h-11 justify-start gap-2 px-2"
+                          onClick={() => {
+                            close();
+                            openSettings();
+                          }}
+                        >
+                          <Settings2 size={16} />
+                          Codex 设置
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="min-h-11 justify-start gap-2 px-2"
+                          onClick={() => {
+                            close();
+                            openShortcuts();
+                          }}
+                        >
+                          <Keyboard size={16} />
+                          键盘快捷键
+                        </Button>
+                      </div>
                       <Button
                         type="button"
                         variant="ghost"

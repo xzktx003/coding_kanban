@@ -65,6 +65,9 @@
   justify-content: space-between;
   gap: 8px;
 }
+.session-mode .session-mobile-composer-actions {
+  display: none;
+}
 .session-mode .session-composer-header-menu {
   position: relative;
 }
@@ -188,6 +191,59 @@
     box-sizing: border-box;
     height: 44px;
     min-height: 44px;
+  }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .session-mode .session-composer-header-tools {
+    display: none;
+  }
+  .session-mode .session-mobile-composer-actions {
+    display: grid;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--codex-border, var(--border));
+  }
+  .session-mode .session-recent-chats.in-composer-menu {
+    display: block;
+    margin: 0;
+  }
+  .session-mode .session-recent-chats.in-composer-menu > button {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    border-radius: 6px;
+    color: inherit;
+  }
+  .session-mode .session-recent-chats.in-composer-menu > button:is(:hover, [aria-expanded="true"]) {
+    background: var(--accent);
+  }
+  .session-mode .in-composer-menu .session-recent-chats-menu {
+    position: static;
+    width: 100%;
+    padding: 4px;
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+  }
+  .session-mode .in-composer-menu .session-recent-chats-menu input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+  .session-mode .in-composer-menu .session-recent-chats-menu button {
+    min-height: 44px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .session-mode .in-composer-menu .session-recent-chats-menu button:hover {
+    background: var(--accent);
+  }
+}
+@media (pointer: coarse) {
+  .session-mode .session-codex-composer.session-native-composer {
+    --native-composer-control: 44px;
   }
 }
 .session-mode .session-multi-agent-banner {

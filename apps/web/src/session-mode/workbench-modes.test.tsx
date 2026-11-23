@@ -137,9 +137,7 @@ it("opens ChatGPT directly without mounting other workbenches", async () => {
   const chatgpt = await screen.findByTestId("chatgpt-app");
   expect(chatgpt.getAttribute("data-active")).toBe("true");
   expect(chatgpt.closest(".chatgpt-mode")?.hasAttribute("inert")).toBe(false);
-  expect(
-    within(chatgpt).queryByRole("button", { name: "ChatGPT" }),
-  ).toBeNull();
+  expect(within(chatgpt).queryByRole("button", { name: "ChatGPT" })).toBeNull();
   expect(lifecycle.mounts).toEqual({
     terminal: 0,
     session: 0,
@@ -148,10 +146,14 @@ it("opens ChatGPT directly without mounting other workbenches", async () => {
   });
 });
 
-it("keeps three visible workbenches and hides the paused ChatGPT entry", async () => {
+it("offers only session and terminal and preserves drafts when switching", async () => {
   render(<WorkbenchShell />);
   const codex = await screen.findByTestId("codex-app");
-  expect(within(codex).queryByRole("button", { name: "ChatGPT" })).toBeNull();
+  const modeButtons = (workbench: HTMLElement) =>
+    within(within(workbench).getByRole("group", { name: "工作模式" }))
+      .getAllByRole("button")
+      .map((button) => button.textContent);
+  expect(modeButtons(codex)).toEqual(["会话", "终端"]);
   fireEvent.change(within(codex).getByRole("textbox"), {
     target: { value: "保留原生输入" },
   });
@@ -159,25 +161,25 @@ it("keeps three visible workbenches and hides the paused ChatGPT entry", async (
   toSession.focus();
   fireEvent.click(toSession);
   const session = await screen.findByTestId("session-app");
-  await waitFor(() =>
-    expect(document.activeElement).toBe(
-      within(session).getByRole("button", { name: "会话" }),
-    ),
-  );
+  expect(modeButtons(session)).toEqual(["会话", "终端"]);
+  const sessionButton = within(session).getByRole("button", { name: "会话" });
+  await waitFor(() => expect(document.activeElement).toBe(sessionButton));
   fireEvent.change(within(session).getByRole("textbox"), {
     target: { value: "保留会话输入" },
   });
-  fireEvent.click(within(session).getByRole("button", { name: "终端" }));
+  const toTerminal = within(session).getByRole("button", { name: "终端" });
+  toTerminal.focus();
+  fireEvent.click(toTerminal);
   const terminal = await screen.findByTestId("terminal-app");
-  const toCodex = within(terminal).getByRole("button", { name: "Codex" });
-  toCodex.focus();
-  fireEvent.click(toCodex);
-  await waitFor(() =>
-    expect(document.activeElement).toBe(
-      within(codex).getByRole("button", { name: "Codex" }),
-    ),
-  );
-  for (const inactive of [session, terminal]) {
+  expect(modeButtons(terminal)).toEqual(["会话", "终端"]);
+  const terminalButton = within(terminal).getByRole("button", { name: "终端" });
+  await waitFor(() => expect(document.activeElement).toBe(terminalButton));
+  fireEvent.change(within(terminal).getByRole("textbox"), {
+    target: { value: "保留终端输入" },
+  });
+  fireEvent.keyDown(terminalButton, { key: "Home" });
+  await waitFor(() => expect(document.activeElement).toBe(sessionButton));
+  for (const inactive of [codex, terminal]) {
     expect(inactive.getAttribute("data-active")).toBe("false");
     expect(inactive.closest("[hidden][inert]")).not.toBeNull();
   }
@@ -186,33 +188,38 @@ it("keeps three visible workbenches and hides the paused ChatGPT entry", async (
     (within(codex).getByRole("textbox", { hidden: true }) as HTMLInputElement)
       .value,
   ).toBe("保留原生输入");
+  expect((within(session).getByRole("textbox") as HTMLInputElement).value).toBe(
+    "保留会话输入",
+  );
   expect(
-    (within(session).getByRole("textbox", { hidden: true }) as HTMLInputElement)
-      .value,
-  ).toBe("保留会话输入");
+    (
+      within(terminal).getByRole("textbox", {
+        hidden: true,
+      }) as HTMLInputElement
+    ).value,
+  ).toBe("保留终端输入");
   expect(lifecycle.mounts).toEqual({
     terminal: 1,
     session: 1,
     codex: 1,
     chatgpt: 0,
   });
-  expect(localStorage.getItem(WORKBENCH_MODE_KEY)).toBe("codex");
-  expect(location.search).toBe("?mode=codex");
+  expect(localStorage.getItem(WORKBENCH_MODE_KEY)).toBe("session");
+  expect(location.search).toBe("?mode=session");
 });
 
-it("synchronizes history navigation and saved Codex preference without duplicate mounts", async () => {
-  localStorage.setItem(WORKBENCH_MODE_KEY, "codex");
-  history.replaceState(null, "", "/?session=abc#details");
+it("synchronizes Codex deep links with mobile history without duplicate mounts", async () => {
+  history.replaceState(null, "", "/mobile?session=abc&mode=codex#details");
   render(<WorkbenchShell />);
   const codex = await screen.findByTestId("codex-app");
   const changed = vi.fn();
   window.addEventListener("workbench-mode-changed", changed);
   try {
-    history.replaceState(null, "", "/?session=abc&mode=terminal#details");
+    history.replaceState(null, "", "/mobile?session=abc&mode=terminal#details");
     fireEvent.popState(window);
     const terminal = await screen.findByTestId("terminal-app");
     expect(codex.closest("[hidden][inert]")).not.toBeNull();
-    history.replaceState(null, "", "/?session=abc&mode=codex#details");
+    history.replaceState(null, "", "/mobile?session=abc&mode=codex#details");
     fireEvent.popState(window);
     await waitFor(() => expect(codex.getAttribute("data-active")).toBe("true"));
     expect(terminal.getAttribute("data-active")).toBe("false");
@@ -232,60 +239,22 @@ it("synchronizes history navigation and saved Codex preference without duplicate
   }
 });
 
-it("restores the saved fourth mode on unknown history entries without remounting", async () => {
-  localStorage.setItem(WORKBENCH_MODE_KEY, "chatgpt");
-  history.replaceState(null, "", "/?session=abc#details");
-  render(<WorkbenchShell />);
-  const chatgpt = await screen.findByTestId("chatgpt-app");
-  const changed = vi.fn();
-  window.addEventListener("workbench-mode-changed", changed);
-  try {
-    history.replaceState(null, "", "/?session=abc&mode=terminal#details");
-    fireEvent.popState(window);
+it.each(["codex", "chatgpt"])(
+  "does not restore the hidden %s mode on the home page",
+  async (mode) => {
+    localStorage.setItem(WORKBENCH_MODE_KEY, mode);
+    history.replaceState(null, "", "/");
+    render(<WorkbenchShell />);
     const terminal = await screen.findByTestId("terminal-app");
-    expect(chatgpt.closest("[hidden][inert]")).not.toBeNull();
-    history.replaceState(null, "", "/?session=abc&mode=unknown#details");
-    fireEvent.popState(window);
-    await waitFor(() =>
-      expect(chatgpt.getAttribute("data-active")).toBe("true"),
-    );
-    expect(terminal.getAttribute("data-active")).toBe("false");
-    expect(changed.mock.calls.map(([event]) => event.detail)).toEqual([
-      "terminal",
-      "chatgpt",
-    ]);
+    expect(terminal.getAttribute("data-active")).toBe("true");
     expect(lifecycle.mounts).toEqual({
       terminal: 1,
       session: 0,
       codex: 0,
-      chatgpt: 1,
+      chatgpt: 0,
     });
-    expect(location.hash).toBe("#details");
-  } finally {
-    window.removeEventListener("workbench-mode-changed", changed);
-  }
-});
-
-it("opens the phone terminal from a legacy bookmark and honors explicit mode changes", async () => {
-  localStorage.setItem(WORKBENCH_MODE_KEY, "codex");
-  history.replaceState(null, "", "/?layout=narrow&session=abc#details");
-  render(<WorkbenchShell />);
-  const terminal = await screen.findByTestId("terminal-app");
-  expect(terminal.getAttribute("data-active")).toBe("true");
-  expect(screen.queryByTestId("codex-app")).toBeNull();
-
-  history.replaceState(null, "", "/?view=mobile&mode=codex&session=abc#details");
-  fireEvent.popState(window);
-  const codex = await screen.findByTestId("codex-app");
-  expect(codex.getAttribute("data-active")).toBe("true");
-
-  history.replaceState(null, "", "/?layout=narrow&session=abc#details");
-  fireEvent.popState(window);
-  await waitFor(() => expect(terminal.getAttribute("data-active")).toBe("true"));
-  expect(codex.getAttribute("data-active")).toBe("false");
-  expect(lifecycle.mounts.terminal).toBe(1);
-  expect(location.hash).toBe("#details");
-});
+  },
+);
 
 it("isolates a fourth-mode render failure and offers an explicit terminal fallback", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
