@@ -103,7 +103,15 @@ test("real watcher builds shared before gateway imports and preserves the live g
     await writeFile(join(root, "apps/server/node_modules/tsx/index.js"), "");
     await writeFile(
       join(root, "apps/server/src/index.ts"),
-      'import { value } from "../../../packages/shared/dist/index.js"; console.log("SHARED="+value); console.log("GATEWAY="+process.pid); setInterval(()=>{},1000);',
+      `import { value } from "../../../packages/shared/dist/index.js";
+      if (process.env.KANBAN_GATEWAY_WAIT_FOR_ACTIVATION === "1") {
+        await new Promise((resolve) => {
+          process.once("message", resolve);
+          process.send("gateway-prepared");
+        });
+      }
+      console.log("SHARED="+value); console.log("GATEWAY="+process.pid);
+      setInterval(()=>{},1000);`,
     );
     await writeFile(
       join(root, "packages/shared/src/index.ts"),
@@ -245,6 +253,40 @@ test("real watcher builds shared before gateway imports and preserves the live g
     );
     process.kill(rebuiltPid, 0);
     process.kill(independentRuntime.pid, 0);
+    // Shared compiles successfully, but the candidate cannot import the server
+    // graph. Even before a valid replacement exists, the old PID must serve.
+    await writeFile(
+      join(root, "packages/shared/src/index.ts"),
+      "export const renamedValue = 5;\n",
+    );
+    await waitFor(() => output.includes("does not provide an export named"));
+    process.kill(rebuiltPid, 0);
+    await waitFor(() => output.match(/Preparation failed/g)?.length === 4);
+    const priorBuilds = output.match(/BUILT_SHARED/g).length;
+    await writeFile(
+      join(root, "apps/server/src/unrelated.test.ts"),
+      "export {};\n",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.equal(output.match(/BUILT_SHARED/g).length, priorBuilds);
+    await writeFile(join(root, "build-warmup"), "");
+    await writeFile(
+      join(root, "packages/shared/src/index.ts"),
+      `import { existsSync } from "node:fs";
+      console.log("CANDIDATE_LOADING");
+      while (existsSync("../../build-warmup")) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      export const value = 5;\n`,
+    );
+    await waitFor(() => output.includes("CANDIDATE_LOADING"));
+    process.kill(rebuiltPid, 0);
+    assert.equal(pids().length, 5);
+    await rm(join(root, "build-warmup"));
+    await waitFor(() => pids().length === 6);
+    assert.match(output, /SHARED=5/);
+    assert.throws(() => process.kill(rebuiltPid, 0), /ESRCH/);
+    const finalPid = pids()[5];
     const exited = new Promise((resolve) => watcher.once("exit", resolve));
     watcher.kill("SIGTERM");
     await exited;
@@ -252,9 +294,10 @@ test("real watcher builds shared before gateway imports and preserves the live g
     assert.throws(() => process.kill(recoveredPid, 0), /ESRCH/);
     assert.throws(() => process.kill(retriedPid, 0), /ESRCH/);
     assert.throws(() => process.kill(rebuiltPid, 0), /ESRCH/);
+    assert.throws(() => process.kill(finalPid, 0), /ESRCH/);
     assert.equal(
       pids().length,
-      5,
+      6,
       "intentional shutdown must not restart the gateway",
     );
   } finally {

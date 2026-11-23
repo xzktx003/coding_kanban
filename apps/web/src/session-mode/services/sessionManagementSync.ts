@@ -3,9 +3,15 @@ import type {
   SessionManagementAction,
   SessionManagementEntry,
   SessionManagementOperation,
+  SessionManagementReconciliation,
   SharedSessionManagement,
 } from "@agent-orchestrator/shared";
+import { managedSessionKey } from "@agent-orchestrator/shared";
 import { v4 as randomUUID } from "uuid";
+import {
+  beginConnectionCheck, connectionCheckFailed, connectionCheckSucceeded,
+  reportManagementReconciliation, SessionSyncError,
+} from "./sessionConnectionDiagnostics";
 
 export const MANAGEMENT_OPERATION_PREFIX =
   "kanban.session.management.operation.";
@@ -46,6 +52,24 @@ const confirmationIntent = (op: SessionManagementOperation) =>
     target: op.target,
     action: op.action,
   });
+const MANAGEMENT_ENDPOINT = "/api/session/management";
+const RECONCILE_PER_PASS = 2;
+const RECONCILE_RETRY_MS = [6_000, 18_000, Infinity];
+const reconciliationReasons = {
+  acknowledged: ["receipt"],
+  satisfied: ["current-state"],
+  rejected: ["intent-mismatch", "precondition"],
+  superseded: ["pin-changed", "manual-unread", "reply-changed"],
+  unresolved: ["account-unavailable", "account-changed", "native-unavailable", "state-changed", "insufficient-evidence", "busy"],
+};
+const reviewMessages = {
+  "account-unavailable": "暂时无法核实原账号，已保留旧操作",
+  "account-changed": "账号范围已变化，已保留旧操作",
+  "native-unavailable": "暂时无法读取原生已读状态，已保留旧操作",
+  "state-changed": "核对期间会话状态有变化，已保留旧操作",
+  "insufficient-evidence": "当前状态不足以确认这条旧操作，记录已保留",
+  busy: "共享管理核对繁忙，稍后重试",
+};
 
 function validSnapshot(value: any): value is SharedSessionManagement {
   return (
@@ -100,6 +124,8 @@ export class SessionManagementSync {
   private lastPublished?: string;
   private confirmed = new Map<string, ManagementConfirmation>();
   private issued = new Map<string, PendingManagementOperation>();
+  private reconcileAttempts = new Map<string, { count: number; nextAt: number; revision?: number }>();
+  private snapshotFailed = false;
   private fetcher: typeof fetch;
   constructor(private options: Options) {
     const fetcher = options.fetch ?? fetch;
@@ -124,6 +150,7 @@ export class SessionManagementSync {
       }
       if (
         !op?.operationId ||
+        key !== MANAGEMENT_OPERATION_PREFIX + op.operationId ||
         !op.target ||
         !op.action ||
         !["pending", "unknown", "blocked"].includes(op.state) ||
@@ -381,42 +408,140 @@ export class SessionManagementSync {
     // different page may own the waiting UI, so an in-memory receipt is not enough.
     storage.setItem(MANAGEMENT_CONFIRMATION_PREFIX + op.operationId, raw);
   }
-  syncOnce(): Promise<void> {
+  syncOnce(refreshEvidence = false): Promise<void> {
     if (this.stopped) return Promise.resolve();
+    if (refreshEvidence) this.reconcileAttempts.clear();
     return (this.running ??= this.sync().finally(() => {
       this.running = undefined;
     }));
   }
-  private async request(init: RequestInit) {
-    const response = await this.fetcher("/api/session/management", {
+  private async requestJson(init: RequestInit, url = MANAGEMENT_ENDPOINT) {
+    const response = await this.fetcher(url, {
       ...init,
       cache: "no-store",
       signal: this.controller!.signal,
     });
-    const data = await response.json();
+    const data = await response.json().catch(error => {
+      if (!response.ok) return null;
+      throw error;
+    });
     if (!response.ok)
       throw Object.assign(
         new Error(
           typeof data?.error === "string" ? data.error : "会话管理同步失败",
         ),
-        { status: response.status },
+          { status: response.status },
       );
+    return data;
+  }
+  private async request(init: RequestInit) {
+    const data = await this.requestJson(init);
     if (!validSnapshot(data)) throw new Error("会话管理同步响应不完整");
     return data as SharedSessionManagement & {
       operationStatus?: "done" | "unknown";
     };
+  }
+  private journalMatches(op: PendingManagementOperation) {
+    return this.options.storage.getItem(MANAGEMENT_OPERATION_PREFIX + op.operationId) === JSON.stringify(op);
+  }
+  private acknowledge(op: PendingManagementOperation, entry?: SessionManagementEntry) {
+    const confirmation = { namespace: op.target.namespace, ...(entry ? { entry: structuredClone(entry) } : {}) };
+    this.saveConfirmation(op, confirmation);
+    this.confirmed.set(op.operationId, confirmation);
+    while (this.confirmed.size > 64)
+      this.confirmed.delete(this.confirmed.keys().next().value!);
+  }
+  private operationRequest({ operationId, windowId, target, action }: PendingManagementOperation): RequestInit {
+    return { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operationId, windowId, target, action }) };
+  }
+  private diagnosticFailure(error: unknown) {
+    const status = (error as { status?: number } | null)?.status;
+    connectionCheckFailed("management", status ? new SessionSyncError("http", status)
+      : this.controller?.signal.aborted ? new SessionSyncError("timeout") : error);
+  }
+  private async reconcile() {
+    const pending = this.pending();
+    const ids = new Set(pending.map(op => op.operationId));
+    for (const id of this.reconcileAttempts.keys())
+      if (!ids.has(id)) this.reconcileAttempts.delete(id);
+    const review = pending.filter(op => op.state !== "pending" &&
+      this.snapshot?.namespaces[op.target.kind] === op.target.namespace);
+    if (!review.length) return;
+    const revisions = new Map(this.snapshot!.entries.map(entry => [managedSessionKey(entry), entry.revision]));
+    const ready = review.filter(op => {
+      const attempt = this.reconcileAttempts.get(op.operationId);
+      return !attempt || attempt.revision !== revisions.get(managedSessionKey(op.target)) || Date.now() >= attempt.nextAt;
+    });
+    for (const op of ready.slice(0, RECONCILE_PER_PASS)) {
+      if (this.stopped || this.controller?.signal.aborted) return;
+      if (!this.journalMatches(op)) continue;
+      const revision = revisions.get(managedSessionKey(op.target));
+      const previous = this.reconcileAttempts.get(op.operationId);
+      const count = previous && previous.revision === revision ? previous.count + 1 : 1;
+      this.reconcileAttempts.set(op.operationId, { count, revision, nextAt: Date.now() + RECONCILE_RETRY_MS[Math.min(count, RECONCILE_RETRY_MS.length) - 1] });
+      beginConnectionCheck("management", "read", pending.length, "reconcile");
+      try {
+        const result: SessionManagementReconciliation = await this.requestJson(this.operationRequest(op), MANAGEMENT_ENDPOINT + "/reconcile");
+        if (this.stopped || this.controller?.signal.aborted) return;
+        if (
+          result?.operationId !== op.operationId || result.windowId !== op.windowId ||
+          !result.target || managedSessionKey(result.target) !== managedSessionKey(op.target) ||
+          !Object.hasOwn(reconciliationReasons, result.outcome) ||
+          !reconciliationReasons[result.outcome].includes(result.reason) ||
+          (result.outcome === "acknowledged" && result.entry &&
+            (!matches(result.entry, op) || !validSnapshot({ ...this.snapshot, entries: [result.entry] })))
+        )
+          throw new SessionSyncError("response");
+        if (!this.journalMatches(op)) continue;
+        if (result.outcome === "unresolved") {
+          const error = reviewMessages[result.reason];
+          if (op.error !== error) this.save({ ...op, error });
+        } else {
+          if (result.outcome === "acknowledged") this.acknowledge(op, result.entry);
+          this.options.storage.removeItem(MANAGEMENT_OPERATION_PREFIX + op.operationId);
+          this.reconcileAttempts.delete(op.operationId);
+        }
+        connectionCheckSucceeded("management");
+        reportManagementReconciliation(result.outcome, result.reason);
+      } catch (error) {
+        if (!this.stopped) this.diagnosticFailure(error);
+        // Keep the unchanged local journal and continue normal snapshot sync.
+      }
+    }
   }
   private async sync() {
     this.controller = new AbortController();
     const timer = setTimeout(() => this.controller?.abort(), 10_000);
     try {
       // Always establish the current namespace before transmitting stored intent.
-      this.snapshot = await this.request({ method: "GET" });
+      try {
+        this.snapshot = await this.request({ method: "GET" });
+      } catch (error) {
+        if (!this.stopped) {
+          this.snapshotFailed = true;
+          beginConnectionCheck("management", "read", 0, "snapshot");
+          this.diagnosticFailure(error);
+        }
+        throw error;
+      }
       if (this.stopped) return;
-      for (const op of this.pending()) {
+      if (this.snapshotFailed) {
+        this.snapshotFailed = false;
+        this.reconcileAttempts.clear();
+        connectionCheckSucceeded("management");
+      }
+      const journal = this.pending();
+      let waitingForAccount = false;
+      for (const op of journal) {
         if (op.state !== "pending") continue;
+        if (!this.journalMatches(op)) continue;
+        const namespace = this.snapshot.namespaces[op.target.kind];
+        if (namespace === null && op.expiresAt > Date.now()) {
+          waitingForAccount = true;
+          continue;
+        }
         if (
-          op.target.namespace !== this.snapshot.namespaces[op.target.kind] ||
+          op.target.namespace !== namespace ||
           op.expiresAt <= Date.now()
         ) {
           op.state = "blocked";
@@ -429,14 +554,12 @@ export class SessionManagementSync {
           continue;
         }
         try {
-          const { operationId, windowId, target, action } = op;
-          const result = await this.request({
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ operationId, windowId, target, action }),
-          });
+          beginConnectionCheck("management", "write", journal.length, "write");
+          const result = await this.request(this.operationRequest(op));
           if (this.stopped) return;
           this.snapshot = result;
+          connectionCheckSucceeded("management");
+          if (!this.journalMatches(op)) continue;
           if (result.operationStatus !== "done") {
             op.state = "unknown";
             op.error = "操作结果待核对，未自动重复执行";
@@ -445,21 +568,17 @@ export class SessionManagementSync {
           } else {
             // Bounded metadata receipts for local async UI transactions.
             const entry = result.entries.find((e) => matches(e, op));
-            const confirmation = {
-              namespace: op.target.namespace,
-              ...(entry ? { entry: structuredClone(entry) } : {}),
-            };
-            this.saveConfirmation(op, confirmation);
-            this.confirmed.set(operationId, confirmation);
-            while (this.confirmed.size > 64)
-              this.confirmed.delete(this.confirmed.keys().next().value!);
+            this.acknowledge(op, entry);
             this.options.storage.removeItem(
-              MANAGEMENT_OPERATION_PREFIX + operationId,
+              MANAGEMENT_OPERATION_PREFIX + op.operationId,
             );
           }
         } catch (error) {
+          if (this.stopped) return;
+          this.diagnosticFailure(error);
           const status = (error as { status?: number }).status;
           if (status && status >= 400 && status < 500) {
+            if (!this.journalMatches(op)) continue;
             op.state = "blocked";
             op.error =
               error instanceof Error ? error.message : "操作需要重新确认";
@@ -471,7 +590,10 @@ export class SessionManagementSync {
         }
       }
       this.publish();
-      this.options.success?.();
+      await this.reconcile();
+      if (this.stopped) return;
+      if (waitingForAccount) this.options.error?.("暂时无法核实原账号，操作已保留");
+      else this.options.success?.();
     } catch (error) {
       if (!this.stopped)
         this.options.error?.(
@@ -487,5 +609,6 @@ export class SessionManagementSync {
     this.controller?.abort();
     this.confirmed.clear();
     this.issued.clear();
+    this.reconcileAttempts.clear();
   }
 }

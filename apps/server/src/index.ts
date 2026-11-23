@@ -26,6 +26,34 @@ const currentDirectory = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = resolve(currentDirectory, "../../..");
 loadDotenv({ path: resolve(repositoryRoot, ".env"), override: false });
 
+async function awaitGatewayActivation(): Promise<void> {
+  const send = process.send?.bind(process);
+  if (!send || process.env.KANBAN_GATEWAY_WAIT_FOR_ACTIVATION !== "1") return;
+  delete process.env.KANBAN_GATEWAY_WAIT_FOR_ACTIVATION;
+  await new Promise<void>((activate, reject) => {
+    const cleanup = () => {
+      process.off("message", onMessage);
+      process.off("disconnect", onDisconnect);
+    };
+    const onDisconnect = () => {
+      cleanup();
+      reject(new Error("Gateway watcher disconnected before activation"));
+    };
+    const onMessage = (message: unknown) => {
+      if (message !== "gateway-activate") return;
+      cleanup();
+      activate();
+    };
+    process.on("message", onMessage);
+    process.once("disconnect", onDisconnect);
+    send("gateway-prepared", (error) => {
+      if (!error) return;
+      cleanup();
+      reject(error);
+    });
+  });
+}
+
 async function main(): Promise<void> {
   // Pulls can change shared source and server imports in the same update.
   // Ensure the output is current before importing the app, without rewriting
@@ -41,6 +69,10 @@ async function main(): Promise<void> {
   const gitAutoPullIntervalMinutes = resolveGitAutoPullIntervalMinutes(
     process.env,
   );
+  // The watcher may load this module graph while the old gateway serves.
+  // Defer all runtime, terminal and persistent state work to exclusive activation.
+  await awaitGatewayActivation();
+
   const feishuNotificationSettingsService =
     new FeishuNotificationSettingsService({
       env: process.env,

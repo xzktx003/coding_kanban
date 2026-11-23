@@ -4,6 +4,8 @@ import Fastify from "fastify";
 import { mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { registerSessionModeRoutes } from "./session-mode.js";
 import type { VsCodeWebManager } from "../services/vscode-web-manager.js";
@@ -458,6 +460,78 @@ test("session gateway chat SSE sends each frame before the upstream closes", asy
     await app.close();
   }
 });
+
+for (const sendHeaders of [true, false]) {
+  test(`gateway shutdown releases an SSE read ${sendHeaders ? "after" : "before"} headers while an admitted write finishes`, { timeout: 6000 }, async () => {
+    let streamStarted!: () => void;
+    let streamClosed!: () => void;
+    let writeStarted!: () => void;
+    let finishWrite!: () => void;
+    const started = new Promise<void>((resolve) => { streamStarted = resolve; });
+    const closed = new Promise<void>((resolve) => { streamClosed = resolve; });
+    const writing = new Promise<void>((resolve) => { writeStarted = resolve; });
+    const finish = new Promise<void>((resolve) => { finishWrite = resolve; });
+    const upstream = createServer(async (request, response) => {
+      if (request.url?.startsWith("/api/events")) {
+        response.once("close", streamClosed);
+        if (sendHeaders) {
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.write(": keepalive\n\n");
+        }
+        streamStarted();
+      } else if (request.method === "POST" && request.url === "/api/admitted-write") {
+        request.resume();
+        writeStarted();
+        await finish;
+        response.writeHead(200);
+        response.end("accepted");
+      } else {
+        response.writeHead(404).end();
+      }
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress && typeof upstreamAddress !== "string");
+    const app = Fastify();
+    registerSessionModeRoutes(app, { origin: `http://127.0.0.1:${upstreamAddress.port}` });
+    const disconnect = new AbortController();
+    let closing: Promise<unknown> | undefined;
+    let ended = false;
+    try {
+      const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+      const stream = fetch(`${origin}/api/session/api/events?view=chat&since=12`, { signal: disconnect.signal }).catch(() => null);
+      await started;
+      if (sendHeaders) {
+        const reply = await stream;
+        assert.equal(reply?.status, 200);
+        const first = await reply!.body!.getReader().read();
+        assert.match(Buffer.from(first.value!).toString(), /: session-stream/);
+      }
+      const write = fetch(`${origin}/api/session/api/admitted-write`, {
+        method: "POST",
+        body: JSON.stringify({ marker: "accepted once" }),
+        headers: { "content-type": "application/json", connection: "close" },
+        signal: disconnect.signal,
+      }).catch(() => null);
+      await writing;
+      closing = app.close().then(() => { ended = true; });
+      assert.equal(await Promise.race([
+        closed.then(() => "closed"),
+        delay(1200, "timeout", { ref: false }),
+      ]), "closed", "an active or pending event stream must release the runtime subscription");
+      assert.equal(ended, false, "the admitted write must still hold the drain open");
+      finishWrite();
+      assert.equal(await (await write)?.text(), "accepted");
+      await closing;
+    } finally {
+      disconnect.abort();
+      finishWrite();
+      upstream.closeAllConnections();
+      await (closing ?? app.close());
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+}
 
 test("closing an occupancy read before response headers cancels the gateway request", async () => {
   const app = Fastify();

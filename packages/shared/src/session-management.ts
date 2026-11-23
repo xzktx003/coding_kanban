@@ -17,6 +17,14 @@ export type SessionManagementAction =
   | { type: "read"; replyId: string; manualUnreadRevision: number; nativeReadRevision?: string; nativeScope?: string }
   | { type: "unread"; nativeReadRevision?: string; nativeScope?: string };
 export interface SessionManagementOperation { operationId: string; windowId?: string; target: ManagedSessionTarget; action: SessionManagementAction }
+export type SessionManagementReconciliation =
+  Pick<SessionManagementOperation, "operationId" | "windowId" | "target"> & (
+    | { outcome: "acknowledged"; reason: "receipt"; entry?: SessionManagementEntry }
+    | { outcome: "satisfied"; reason: "current-state" }
+    | { outcome: "superseded"; reason: "pin-changed" | "manual-unread" | "reply-changed" }
+    | { outcome: "rejected"; reason: "intent-mismatch" | "precondition" }
+    | { outcome: "unresolved"; reason: "account-unavailable" | "account-changed" | "native-unavailable" | "state-changed" | "insufficient-evidence" | "busy" }
+  );
 export interface SharedSessionManagement {
   revision: number;
   operationWindow: { id: string; expiresAt: number };

@@ -22,7 +22,7 @@ export const useSessionManagementSyncStatus = create<{
 }>(() => ({ pending: 0, blocked: 0 }));
 let active: SessionManagementSync | undefined;
 let publishing = false;
-let wake: (() => void) | undefined;
+let wake: ((refreshEvidence?: boolean) => void) | undefined;
 let stopActive: (() => void) | undefined;
 let activeFetch: typeof fetch | undefined;
 export interface SessionReadProof {
@@ -55,6 +55,7 @@ export async function setSharedSessionPin(
   const namespace = snapshot?.namespaces[item.kind];
   if (!sync || !namespace)
     throw new Error("尚未确认共享管理状态，请连接后重试");
+  let expectedRevision = 0;
   const operationId = sync.record(item.kind, item.id, (entry) => {
     const revision = entry?.pinRevision ?? 0;
     if (
@@ -66,6 +67,7 @@ export async function setSharedSessionPin(
         expected.value !== (entry?.pinned ?? false))
     )
       throw new Error("置顶状态已被其他操作更新，请查看最新状态后重试");
+    expectedRevision = revision;
     return {
       type: "pin",
       value,
@@ -77,7 +79,8 @@ export async function setSharedSessionPin(
   wake?.();
   const ack = await sync.confirmation(operationId);
   const entry = ack.entry;
-  if (!entry || entry.pinned !== value) throw new Error("置顶操作结果待核对");
+  if (!entry || entry.pinned !== value || entry.pinRevision !== expectedRevision + 1)
+    throw new Error("置顶状态已变化，请查看当前状态");
   return {
     namespace,
     kind: item.kind,
@@ -289,6 +292,8 @@ export function startSessionManagementSync(
   if (active) return () => {};
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let refreshEvidence = false;
+  let lastResume = -Infinity;
   let lastNamespaces: SharedSessionManagement["namespaces"] | undefined;
   try {
     const stored = JSON.parse(
@@ -477,19 +482,39 @@ export function startSessionManagementSync(
     if (!stopped) timer = setTimeout(() => void tick(), delay);
   }
   async function tick() {
-    await sync.syncOnce();
+    const recheck = refreshEvidence;
+    refreshEvidence = false;
+    await sync.syncOnce(recheck);
     if (!stopped) {
       status(useSessionManagementSyncStatus.getState().error);
-      schedule();
+      schedule(refreshEvidence ? 0 : pollMs);
     }
   }
   const wakeOnStorage = (event: StorageEvent) => {
     if (event.key?.startsWith(MANAGEMENT_OPERATION_PREFIX)) schedule(0);
   };
-  const onFocus = () => schedule(0);
-  wake = onFocus;
+  const onResume = () => {
+    if (Date.now() - lastResume >= 5_000) {
+      lastResume = Date.now();
+      refreshEvidence = true;
+    }
+    schedule(0);
+  };
+  const onVisibility = () => {
+    if (document.visibilityState === "visible") onResume();
+  };
+  const onOnline = () => {
+    refreshEvidence = true;
+    schedule(0);
+  };
+  wake = (recheck = false) => {
+    refreshEvidence ||= recheck;
+    schedule(0);
+  };
   window.addEventListener("storage", wakeOnStorage);
-  window.addEventListener("focus", onFocus);
+  window.addEventListener("focus", onResume);
+  window.addEventListener("online", onOnline);
+  document.addEventListener("visibilitychange", onVisibility);
   schedule(0);
   const stop = () => {
     stopped = true;
@@ -502,12 +527,14 @@ export function startSessionManagementSync(
     wake = undefined;
     readProofs.clear();
     window.removeEventListener("storage", wakeOnStorage);
-    window.removeEventListener("focus", onFocus);
+    window.removeEventListener("focus", onResume);
+    window.removeEventListener("online", onOnline);
+    document.removeEventListener("visibilitychange", onVisibility);
   };
   stopActive = stop;
   return stop;
 }
-export const retrySessionManagementSync = () => wake?.();
+export const retrySessionManagementSync = () => wake?.(true);
 export const isSharedSessionManagementActive = () => active !== undefined;
 export const pendingSessionManagementOperations = () => active?.pending() ?? [];
 export const dismissSessionManagementOperation = (operationId: string) => {

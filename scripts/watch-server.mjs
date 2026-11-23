@@ -268,11 +268,43 @@ export function createDependencyPreparation({
   };
 }
 
+function waitForGatewayPreparation(worker) {
+  return new Promise((resolvePrepared, reject) => {
+    const timeout = setTimeout(() => {
+      failed(new Error("Gateway module preparation timed out"));
+    }, 30_000);
+    function cleanup() {
+      clearTimeout(timeout);
+      worker.off("message", message);
+      worker.off("exit", exited);
+      worker.off("error", failed);
+    }
+    function message(value) {
+      if (value !== "gateway-prepared") return;
+      cleanup();
+      resolvePrepared();
+    }
+    function exited(code, signal) {
+      failed(new Error(`Gateway module preparation exited (${signal ?? code})`));
+    }
+    function failed(error) {
+      cleanup();
+      reject(error);
+    }
+    worker.on("message", message);
+    worker.once("exit", exited);
+    worker.once("error", failed);
+  });
+}
+
 async function main() {
   const serverRoot = resolve(root, "apps/server");
   let child;
+  let candidate;
+  let retiring;
   let stopping = false;
   let timer;
+  let changeRevision = 0;
   const watchers = [];
   let watchQuota = false;
   const watched = (path, options, onChange) =>
@@ -285,11 +317,8 @@ async function main() {
         await Promise.all(watchers.map((watcher) => watcher.poll()));
       },
     });
-  async function stopChild() {
-    if (!child || child.exitCode !== null || child.signalCode !== null) return;
-    const current = child;
-    // Planned replacement/shutdown must not schedule crash recovery.
-    child = undefined;
+  async function stopChild(current) {
+    if (!current?.pid || current.exitCode !== null || current.signalCode !== null) return;
     await new Promise((resolveStop) => {
       const timeout = setTimeout(() => current.kill("SIGKILL"), 5000);
       current.once("exit", () => {
@@ -298,6 +327,12 @@ async function main() {
       });
       current.kill("SIGTERM");
     });
+  }
+  function stopActiveChild() {
+    const previous = child;
+    // Planned replacement/shutdown must not schedule crash recovery.
+    child = undefined;
+    return stopChild(previous);
   }
   const prepareDependencies = createDependencyPreparation({ root });
   const request = createRestartQueue({
@@ -316,21 +351,19 @@ async function main() {
     },
     restart: async () => {
       if (stopping) return;
-      recovery.cancel();
-      await stopChild();
-      if (stopping) return;
       // Run tsx in this process rather than through a shell/CLI child tree.
-      const startedAt = Date.now();
+      const revision = changeRevision;
       const current = spawn(
         process.execPath,
         ["--import", "tsx", "src/index.ts"],
         {
           cwd: serverRoot,
-          env: process.env,
-          stdio: "inherit",
+          env: { ...process.env, KANBAN_GATEWAY_WAIT_FOR_ACTIVATION: "1" },
+          stdio: ["inherit", "inherit", "inherit", "ipc"],
         },
       );
-      child = current;
+      candidate = current;
+      let startedAt;
       current.on("error", (error) => {
         console.error("[server-watch] Gateway spawn error:", error.message);
       });
@@ -342,13 +375,39 @@ async function main() {
         );
         recovery.exited(startedAt);
       });
+      try {
+        await waitForGatewayPreparation(current);
+        if (stopping || changeRevision !== revision) return;
+        // Only imports and configuration are prepared in parallel. The new
+        // process cannot load live state, run background work or bind the port
+        // until the previous gateway has released them.
+        recovery.cancel();
+        retiring = stopActiveChild();
+        await retiring;
+        if (stopping) return;
+        if (!current.connected || current.exitCode !== null || current.signalCode !== null)
+          throw new Error("Prepared gateway exited during handoff");
+        startedAt = Date.now();
+        child = current;
+        candidate = undefined;
+        current.send("gateway-activate", (error) => {
+          if (!error || stopping || child !== current) return;
+          console.error("[server-watch] Gateway activation failed:", error.message);
+          current.kill("SIGTERM");
+        });
+      } finally {
+        if (candidate === current) {
+          await stopChild(current);
+          if (candidate === current) candidate = undefined;
+        }
+      }
     },
     onError: (error) => {
       const live =
         child?.pid && child.exitCode === null && child.signalCode === null;
       console.error(
         live
-          ? "[server-watch] Preparation failed; current gateway retained. Fix dependencies or the shared build and save a watched file to retry."
+          ? "[server-watch] Preparation failed; current gateway retained. Fix the reported error and save a watched file to retry."
           : "[server-watch] Preparation failed; gateway is unavailable. Recovery will retry within the bounded recovery budget.",
         error.message,
       );
@@ -367,6 +426,7 @@ async function main() {
       ),
   });
   const changed = () => {
+    changeRevision++;
     recovery.reset();
     clearTimeout(timer);
     timer = setTimeout(() => {
@@ -382,7 +442,11 @@ async function main() {
         resolve(root, path),
         { recursive: true },
         (_event, name) => {
-          if (name && /\.(?:ts|tsx|js|mjs|json)$/.test(String(name))) changed();
+          if (
+            name &&
+            /\.(?:ts|tsx|js|mjs|json)$/.test(String(name)) &&
+            !/\.(?:test|spec)\.(?:ts|tsx|js|mjs)$/.test(String(name))
+          ) changed();
         },
       ),
     );
@@ -402,12 +466,15 @@ async function main() {
   }
   for (const signal of ["SIGTERM", "SIGINT"])
     process.once(signal, async () => {
+      if (stopping) return;
       stopping = true;
       clearTimeout(timer);
       recovery.cancel();
       stopReloadControl();
       watchers.forEach((watcher) => watcher.close());
-      await stopChild();
+      const preparing = candidate;
+      candidate = undefined;
+      await Promise.all([retiring, stopActiveChild(), stopChild(preparing)]);
       process.exit(0);
     });
   await request();

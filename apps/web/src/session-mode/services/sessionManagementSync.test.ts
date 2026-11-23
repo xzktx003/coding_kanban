@@ -1,6 +1,7 @@
 import { beforeEach, expect, test } from "vitest";
 import {
   MANAGEMENT_CONFIRMATION_PREFIX,
+  MANAGEMENT_OPERATION_PREFIX,
   SessionManagementSync,
 } from "./sessionManagementSync";
 import type { SharedSessionManagement } from "@agent-orchestrator/shared";
@@ -12,6 +13,39 @@ const snapshot = (namespace = "account-a"): SharedSessionManagement => ({
   entries: [],
 });
 beforeEach(() => localStorage.clear());
+
+test("read-only reconciliation clears an expired intent on another page without fabricating an ACK", async () => {
+  const writes: string[] = [];
+  const state = snapshot();
+  let outcome: "unresolved" | "satisfied" = "unresolved";
+  const sync = new SessionManagementSync({
+    storage: localStorage,
+    fetch: async (url, init) => {
+      if (init?.method === "GET") return Response.json(state);
+      const { operationId, windowId, target } = JSON.parse(String(init?.body));
+      writes.push(String(url));
+      return Response.json({
+        operationId, windowId, target, outcome,
+        reason: outcome === "satisfied" ? "current-state" : "insufficient-evidence",
+      });
+    },
+  });
+  await sync.syncOnce();
+  const id = sync.record("codex", "old-read", () => ({
+    type: "read", replyId: "reply", manualUnreadRevision: 0,
+  }));
+  const key = MANAGEMENT_OPERATION_PREFIX + id;
+  localStorage.setItem(key, JSON.stringify({ ...sync.pending()[0], expiresAt: Date.now() - 1 }));
+  await sync.syncOnce();
+  expect(sync.pending()).toHaveLength(1);
+  expect(writes).toEqual(["/api/session/management/reconcile"]);
+  outcome = "satisfied";
+  await sync.syncOnce(true);
+  expect(writes).toEqual(Array(2).fill("/api/session/management/reconcile"));
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(localStorage.getItem(MANAGEMENT_CONFIRMATION_PREFIX + id)).toBeNull();
+  await expect(sync.confirmation(id)).rejects.toThrow(/尚未确认完成/);
+});
 
 test("the originating page can read the exact ACK consumed by a second page without posting again", async () => {
   let posts = 0;
@@ -110,7 +144,11 @@ test("expired windows and native unknown receipts never silently obtain a new re
   let posts = 0;
   const sync = new SessionManagementSync({
     storage: localStorage,
-    fetch: async (_url, init) => {
+    fetch: async (url, init) => {
+      if (String(url).endsWith("/reconcile")) {
+        const { operationId, windowId, target } = JSON.parse(String(init?.body));
+        return Response.json({ operationId, windowId, target, outcome: "unresolved", reason: "insufficient-evidence" });
+      }
       if (init?.method === "POST") posts++;
       return new Response(
         JSON.stringify({

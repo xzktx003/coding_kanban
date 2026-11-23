@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SessionManagement } from "./session-management.js";
 
 async function fixture() {
@@ -58,6 +61,93 @@ test("native CAS account change retains an unknown intent without publishing a l
   account = "a";
   const replay = await store.apply(operation);
   assert.equal(replay.operationStatus, "unknown"); assert.deepEqual(replay.entries[0].read, []); assert.equal(nativeCalls, 1);
+  assert.equal((await store.reconcile(operation)).outcome, "unresolved");
+  assert.equal(nativeCalls, 1);
+});
+test("read-only reconciliation proves an expired read from the exact reply and preserves newer unread intent", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  let writes = 0;
+  let account = "a";
+  let native = { scope: "scope-a", account: "a", revision: "after-read", firstUnread: null as string | null, replyId: "reply" };
+  const store = new SessionManagement({
+    accountScope: async () => account,
+    nativeRead: async () => { writes++; },
+    observeNativeRead: async () => native,
+  });
+  const snapshot = await store.snapshot();
+  const target = { namespace: snapshot.namespaces.codex!, kind: "codex" as const, id: "thread" };
+  const windowId = snapshot.operationWindow.id;
+  await store.apply({ operationId: "complete", windowId, target, action: { type: "complete", replyId: "reply" } });
+  const old = { operationId: "read", windowId, target, action: { type: "read" as const, replyId: "reply", manualUnreadRevision: 0, nativeScope: "scope-a", nativeReadRevision: "before-read" } };
+  await store.apply(old);
+  assert.equal((await store.reconcile(old)).outcome, "acknowledged");
+  assert.equal((await store.reconcile({ ...old, action: { ...old.action, replyId: "other" } })).outcome, "rejected");
+  t.mock.timers.tick(11 * 60_000);
+  const latest = await store.snapshot();
+  assert.equal((await store.reconcile(old)).outcome, "satisfied");
+  assert.equal((await store.snapshot()).revision, latest.revision);
+  native = { ...native, firstUnread: "native-unread" };
+  assert.equal((await store.reconcile(old)).outcome, "unresolved");
+  native = { ...native, replyId: "new-reply" };
+  assert.equal((await store.reconcile(old)).outcome, "unresolved");
+  await store.apply({ operationId: "new-completion", windowId: latest.operationWindow.id, target, action: { type: "complete", replyId: "new-reply" } });
+  assert.equal((await store.reconcile(old)).reason, "reply-changed");
+  await store.apply({ operationId: "manual", windowId: latest.operationWindow.id, target, action: { type: "unread", nativeScope: "scope-a", nativeReadRevision: native.revision } });
+  assert.equal((await store.reconcile(old)).reason, "manual-unread");
+  assert.equal((await store.reconcile({ operationId: "expired-unread", windowId, target, action: { type: "unread", nativeScope: "scope-a", nativeReadRevision: "opaque" } })).outcome, "unresolved");
+  assert.equal(writes, 2);
+  account = "b";
+  assert.equal((await store.reconcile(old)).outcome, "unresolved");
+});
+test("cold reconciliation reads even an expired durable ACK without rewriting or compacting the file", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const directory = await mkdtemp(join(tmpdir(), "kanban-management-reconcile-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, "management.json");
+  const store = new SessionManagement({ file });
+  const { operationWindow, namespaces } = await store.snapshot();
+  const operation = {
+    operationId: "lost-ack", windowId: operationWindow.id,
+    target: { namespace: namespaces.cc!, kind: "cc" as const, id: "thread" },
+    action: { type: "pin" as const, value: true, expectedRevision: 0 },
+  };
+  await store.apply(operation);
+  const before = await readFile(file);
+  const identity = await stat(file);
+  t.mock.timers.tick(11 * 60_000);
+  const recovered = await new SessionManagement({ file }).reconcile(operation);
+  assert.equal(recovered.outcome, "acknowledged");
+  assert.deepEqual(await readFile(file), before);
+  assert.equal((await stat(file)).ino, identity.ino);
+});
+
+test("a manual unread committed during native observation invalidates the old read proof", async () => {
+  let begin!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>(resolve => { begin = resolve; });
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  let writes = 0;
+  const store = new SessionManagement({
+    accountScope: async () => "a",
+    nativeRead: async () => { writes++; },
+    observeNativeRead: async () => {
+      begin();
+      await hold;
+      return { account: "a", scope: "scope", replyId: "reply", revision: "observed", firstUnread: null };
+    },
+  });
+  const { namespaces } = await store.snapshot();
+  const target = { namespace: namespaces.codex!, kind: "codex" as const, id: "thread" };
+  const native = { nativeScope: "scope", nativeReadRevision: "observed" };
+  await store.apply({ operationId: "complete", target, action: { type: "complete", replyId: "reply" } });
+  const old = { operationId: "unconfirmed", windowId: "old-window", target, action: { type: "read" as const, replyId: "reply", manualUnreadRevision: 0, ...native } };
+  const check = store.reconcile(old);
+  await entered;
+  await store.apply({ operationId: "new-unread", target, action: { type: "unread", ...native } });
+  release();
+  assert.match((await check).reason, /state-changed/);
+  assert.equal((await store.reconcile(old)).outcome, "superseded");
+  assert.equal(writes, 1);
 });
 test("expired server-issued operation windows reject old UUIDs after receipt compaction", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });

@@ -1,8 +1,27 @@
 import type { ProxyOptions } from "vite";
 
-// Forward abandonment even after the POST body completed. HTTP/2 resets can
-// emit finish before response.close, so observe request.aborted as well.
-const cancelAbandonedRead: NonNullable<ProxyOptions["configure"]> = (proxy) => {
+const configureApiProxy: NonNullable<ProxyOptions["configure"]> = (proxy) => {
+  // A piped response ends normally on EOF, but a crashed gateway can leave
+  // the browser's EventSource open if the upstream response is truncated.
+  proxy.on("proxyRes", (upstream, request, response) => {
+    if (
+      request.method !== "GET" ||
+      request.url?.split("?", 1)[0] !== "/api/session/api/events" ||
+      !upstream.headers["content-type"]?.startsWith("text/event-stream")
+    ) return;
+
+    const closeBrowserStream = () => {
+      if (!response.destroyed && !response.writableEnded) response.destroy();
+    };
+    upstream.once("error", closeBrowserStream);
+    upstream.once("close", () => {
+      upstream.off("error", closeBrowserStream);
+      if (!upstream.complete) closeBrowserStream();
+    });
+  });
+
+  // Forward abandonment even after the POST body completed. HTTP/2 resets can
+  // emit finish before response.close, so observe request.aborted as well.
   proxy.on("proxyReq", (outgoing, request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     const views = url.searchParams.getAll("view");
@@ -120,7 +139,7 @@ export function resolveWebDevProxies(
       target: config.apiTarget,
       changeOrigin: false,
       xfwd: true,
-      configure: cancelAbandonedRead,
+      configure: configureApiProxy,
     },
     "/vscode": { target: config.apiTarget, changeOrigin: false, ws: true },
     "/native-codex": {

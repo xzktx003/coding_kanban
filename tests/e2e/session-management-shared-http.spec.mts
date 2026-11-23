@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerSessionManagementRoutes } from "../../apps/server/src/routes/session-management.ts";
 import { registerSessionClientControlRoutes } from "../../apps/server/src/routes/session-client-control.ts";
+import { observeSessionReadState } from "../../apps/server/src/services/session-read-context.ts";
 
 const serverRequire = createRequire(
   new URL("../../apps/server/package.json", import.meta.url),
@@ -99,6 +100,18 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
   let account = "a",
     accountEpoch = 0;
   const revisions: Record<string, number> = { a: 0, b: 0 };
+  const firstUnread: Record<string, { type: "threadStart" } | null> = {
+    a: { type: "threadStart" }, b: { type: "threadStart" },
+  };
+  let exposeReadState = true;
+  const reconciliationRequests: string[] = [];
+  const managementWrites: string[] = [];
+  app.addHook("preHandler", async (request: any) => {
+    if (request.method !== "POST") return;
+    if (request.url === "/api/session/management/reconcile")
+      reconciliationRequests.push(request.body.operationId);
+    if (request.url === "/api/session/management") managementWrites.push(request.body.operationId);
+  });
   const nativeWrites: Array<{
     account: string;
     revision: string;
@@ -121,7 +134,7 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
     nativeReads.push({ path: "metadata", params: request.body });
     const captured = {
       thread: { id: "a", status: { type: "idle" } },
-      readState: { revision: revision() },
+      readState: { revision: revision(), ...(exposeReadState ? { firstUnread: firstUnread[account] } : {}) },
     };
     const gate = held;
     held = undefined;
@@ -161,6 +174,7 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
         operation: body.operation,
       });
       revisions[account]++;
+      firstUnread[account] = body.operation === "read" ? null : { type: "threadStart" };
       return { readState: { revision: revision() } };
     },
   );
@@ -189,6 +203,10 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
       file: join(root, "management.json"),
       accountScope: async () =>
         (await call("/api/internal/codex/operation-context")).namespace,
+      observeNativeRead: target => observeSessionReadState({
+        context: () => call("/api/internal/codex/operation-context"),
+        call: (method, params) => call(`/api/codex/${method}`, params),
+      }, target.id),
       nativeRead: async (
         target,
         expectedRevision,
@@ -281,6 +299,40 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
     await a.locator("#read").click();
     await expect(a.getByTestId("unread")).toHaveText("false");
     await expect(b.getByTestId("unread")).toHaveText("false");
+
+    const shared = await management.snapshot();
+    const stale = {
+      operationId: "expired-visible-read",
+      windowId: "expired-window",
+      target: { namespace: shared.namespaces.codex, kind: "codex", id: "a" },
+      action: { type: "read", replyId: "reply-a", manualUnreadRevision: 0, nativeReadRevision: "opaque-a-0", nativeScope: scope() },
+      expiresAt: Date.now() - 100,
+      createdAt: Date.now() - 700_000,
+      state: "unknown",
+      error: "操作结果待核对，未自动重复执行",
+    };
+    const key = "kanban.session.management.operation." + stale.operationId;
+    const secondTab = await desktop.newPage();
+    await secondTab.goto(url);
+    await expect(secondTab.getByTestId("unread")).toHaveText("false");
+    exposeReadState = false;
+    await desktop.setOffline(true);
+    await a.evaluate(([key, value]) => localStorage.setItem(key, value), [key, JSON.stringify(stale)]);
+    await desktop.setOffline(false);
+    await expect.poll(() => reconciliationRequests.filter(id => id === stale.operationId).length).toBeGreaterThan(0);
+    await expect.poll(() => a.evaluate(key => localStorage.getItem(key), key)).toContain("状态有变化");
+    exposeReadState = true;
+    await a.bringToFront();
+    await a.evaluate(() => window.dispatchEvent(new FocusEvent("focus")));
+    await expect.poll(() => a.evaluate(key => localStorage.getItem(key), key)).toBeNull();
+    await expect.poll(() => secondTab.evaluate(key => localStorage.getItem(key), key)).toBeNull();
+    await a.reload();
+    await expect(a.getByTestId("unread")).toHaveText("false");
+    expect(managementWrites).not.toContain(stale.operationId);
+    expect(nativeWrites).toHaveLength(1);
+    expect((await management.snapshot()).revision).toBe(shared.revision);
+    await secondTab.close();
+
     await b.locator("#unread").click();
     await expect(a.getByTestId("manual")).toHaveText("1");
     await expect(b.getByTestId("unread")).toHaveText("true");

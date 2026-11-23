@@ -29,6 +29,7 @@ import type { FeishuReplyBindingStore } from "../services/feishu-reply-binding-s
 import { SessionCodexFeishuNotifier } from "../services/session-codex-feishu-notifier.js";
 import { createSessionCodexCompletionCheck } from "../services/session-codex-completion-check.js";
 import { registerSessionCodexActivityRoutes, readSessionCodexActivity } from "./session-codex-activity.js";
+import { observeSessionReadState, readNativeManagementJson } from "../services/session-read-context.js";
 import type { FeishuCompletionSenderLike } from "../services/agent-completion-feishu-notifier.js";
 import { resolve } from "node:path";
 import { once } from "node:events";
@@ -228,6 +229,14 @@ export function registerSessionModeRoutes(
   });
   let origin = options.origin ? validateOrigin(options.origin).origin : null;
   const fetchUpstream = options.fetch ?? globalThis.fetch;
+  const eventStreams = new Set<() => void>();
+  let closingEventStreams = false;
+  app.addHook("preClose", async () => {
+    closingEventStreams = true;
+    // Long-lived reads from the old gateway would otherwise hold its listener
+    // open until the watcher kills it. The runtime and its replay cursor live on.
+    for (const close of eventStreams) close();
+  });
   const auxiliaryHistory = options.attachmentRoot ? new SessionAuxiliaryHistory({ attachmentRoot: options.attachmentRoot, origin: () => origin, loadLibrary: options.loadAuxiliaryHistory }) : null;
   registerSessionCodexActivityRoutes(app, { origin: () => origin, fetch: fetchUpstream });
   if (options.attachmentRoot && process.env.SESSION_MODE_ENABLED !== "0") {
@@ -439,18 +448,19 @@ export function registerSessionModeRoutes(
     completionNotifier,
     withWrite: (threadId, work) => lifecycle ? lifecycle.write(threadId, work) : work(),
   });
-  const nativeRequest = async (path: string, params?: Record<string, unknown>) => {
+  const nativeRequest = async (path: string, params?: Record<string, unknown>, managementReadSignal?: AbortSignal) => {
     if (!origin) throw Object.assign(new Error("会话服务尚未连接"), { statusCode: 503 });
     const response = await fetchUpstream(`${origin}${path}`, {
       method: params ? "POST" : "GET", headers: params ? { "content-type": "application/json" } : undefined,
-      ...(params ? { body: JSON.stringify(params) } : {}), signal: AbortSignal.timeout(15_000), redirect: "manual",
+      ...(params ? { body: JSON.stringify(params) } : {}), signal: managementReadSignal ?? AbortSignal.timeout(15_000), redirect: "manual",
     });
+    if (managementReadSignal) return await readNativeManagementJson(response) as Record<string, any>;
     const value = await response.json() as Record<string, any>;
     if (!response.ok) throw Object.assign(new Error(typeof value.error === "string" ? value.error : "原生会话状态暂不可用"), { statusCode: response.status });
     return value;
   };
-  const nativeContext = async () => {
-    const value = await nativeRequest("/api/internal/codex/operation-context");
+  const nativeContext = async (managementReadSignal?: AbortSignal) => {
+    const value = await nativeRequest("/api/internal/codex/operation-context", undefined, managementReadSignal);
     if (typeof value.scope !== "string" || typeof value.namespace !== "string" || !value.scope || !value.namespace)
       throw Object.assign(new Error("当前运行服务无法核实账号与运行范围"), { statusCode: 503 });
     return { scope: value.scope, namespace: value.namespace,
@@ -470,6 +480,13 @@ export function registerSessionModeRoutes(
   const management = registerSessionManagementRoutes(app, {
     file: options.attachmentRoot ? resolve(options.attachmentRoot, "..", "session-management.json") : undefined,
     accountScope: async () => { try { return (await nativeContext()).namespace; } catch { return null; } },
+    observeNativeRead: target => {
+      const signal = AbortSignal.timeout(4_000);
+      return observeSessionReadState({
+        context: () => nativeContext(signal),
+        call: (method, params) => nativeRequest(`/api/codex/${method}`, params, signal),
+      }, target.id);
+    },
     verifyTarget: async target => {
       if (target.kind !== "codex") return;
       const before = await nativeContext();
@@ -650,7 +667,17 @@ export function registerSessionModeRoutes(
       );
       const recentProvider = auxiliaryRecentProvider(request.method, suffix);
       const localHistoryTarget = auxiliaryHistory ? auxiliaryLocalTarget(request.method, suffix) : null;
+      const eventRead = request.method === "GET" && pathname === "/api/events";
+      if (eventRead && closingEventStreams)
+        return reply.code(503).send({ error: "会话事件网关正在更新，请稍后重连。" });
       const controller = new AbortController();
+      const closeEventStream = () => {
+        if (reply.raw.headersSent && !reply.raw.writableNeedDrain)
+          reply.raw.end();
+        else reply.raw.destroy();
+        controller.abort();
+      };
+      if (eventRead) eventStreams.add(closeEventStream);
       const accessRead =
         request.method === "POST" &&
         pathname === "/api/codex/thread/access" &&
@@ -671,7 +698,7 @@ export function registerSessionModeRoutes(
         "/api/codex/thread/goal/clear",
         "/api/codex/thread/goal/clear-completed",
       ].includes(pathname);
-      const cancelOnClose = pendingGoalMutation || accessRead || recentProvider || localHistoryTarget;
+      const cancelOnClose = eventRead || pendingGoalMutation || accessRead || recentProvider || localHistoryTarget;
       const abortOnReplyClose = () => {
         if (!reply.raw.writableFinished) controller.abort();
       };
@@ -730,7 +757,6 @@ export function registerSessionModeRoutes(
             "x-content-type-options": "nosniff",
           });
           reply.raw.flushHeaders?.();
-          reply.raw.once("close", () => { if (!reply.raw.writableFinished) controller.abort(); });
           reply.raw.write(chatProjection
             ? ": session-stream\n\nevent: session-heartbeat\ndata: {}\n\n"
             : ": session-stream\n\n");
@@ -799,7 +825,7 @@ export function registerSessionModeRoutes(
         });
         return reply.send(stream);
       } catch (error) {
-        if (accessRead && reply.raw.destroyed) return;
+        if ((eventRead || accessRead) && reply.raw.destroyed) return;
         if (reply.raw.headersSent) {
           controller.abort();
           if (!reply.raw.writableEnded) reply.raw.end();
@@ -825,6 +851,7 @@ export function registerSessionModeRoutes(
         clearTimeout(timeout);
         request.raw.off("aborted", abort);
         if (cancelOnClose) reply.raw.off("close", abortOnReplyClose);
+        if (eventRead) eventStreams.delete(closeEventStream);
       }
     },
   });
