@@ -4,10 +4,12 @@ import { afterEach, expect, test, vi } from "vitest";
 import { SessionRemoteUpdateNotice } from "./SessionRemoteUpdateNotice";
 
 const getAppVersion = vi.hoisted(() => vi.fn());
-vi.mock("../../../lib/api", () => ({ getAppVersion }));
+const checkForAppUpdate = vi.hoisted(() => vi.fn());
+vi.mock("../../../lib/api", () => ({ getAppVersion, checkForAppUpdate }));
 
 afterEach(() => {
   getAppVersion.mockReset();
+  checkForAppUpdate.mockReset();
 });
 
 test("session mode shows a remote update without loading terminal mode", async () => {
@@ -76,4 +78,28 @@ test("session mode explains why a remote update is blocked", async () => {
   expect(button.getAttribute("aria-label")).toContain(
     "本地与远程分支已经分叉，需要手动处理后再更新。",
   );
+});
+
+test("the blocked update shows the affected paths and opens a fresh check in session mode", async () => {
+  const blocked = {
+    enabled: true, phase: "conflict", conflictReason: "local-changes",
+    message: "已有本地文件",
+    worktree: {
+      differentPaths: ["different.txt"],
+      matchingPaths: ["matching.txt"],
+      unverifiedPaths: [],
+      omittedPaths: 0,
+    },
+  };
+  getAppVersion.mockResolvedValue({ autoUpdate: blocked });
+  checkForAppUpdate.mockResolvedValue({ ...blocked, phase: "available", conflictReason: null });
+  const onOpenUpdate = vi.fn();
+  render(<div className="session-mode"><SessionRemoteUpdateNotice active onOpenUpdate={onOpenUpdate} /></div>);
+  fireEvent.click(await screen.findByRole("button", { name: "本地修改阻止更新" }));
+  expect(await screen.findByText("different.txt")).toBeTruthy();
+  expect(screen.getByText("matching.txt")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "重新检查" }));
+  await screen.findByRole("button", { name: /远程有新版本/ });
+  expect(checkForAppUpdate).toHaveBeenCalledOnce();
+  expect(onOpenUpdate).not.toHaveBeenCalled();
 });

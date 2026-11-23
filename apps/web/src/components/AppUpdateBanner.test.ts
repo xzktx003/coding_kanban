@@ -56,7 +56,7 @@ test("offers a user-confirmed pull when the remote branch advances", () => {
   assert.doesNotMatch(markup, /data-testid="apply-app-update"/);
 });
 
-test("requires explicit confirmation before retrying a conflicted pull", () => {
+test("offers a read-only check for a conflicted pull, including older server status", () => {
   const markup = renderToStaticMarkup(
     createElement(AppUpdateBanner, {
       state: {
@@ -74,7 +74,7 @@ test("requires explicit confirmation before retrying a conflicted pull", () => {
 
   assert.match(markup, /app-update-indicator--warning/);
   assert.match(markup, /data-testid="retry-app-update"/);
-  assert.match(markup, /aria-label="检测到新版本，但存在冲突，点击重试"/);
+  assert.match(markup, /aria-label="检测到新版本，但存在冲突，点击重新检查"/);
   assert.match(markup, /title="[^"]*本地未提交修改会被远程版本覆盖/);
   assert.doesNotMatch(markup, /app-update-banner__copy/);
   assert.doesNotMatch(markup, /data-testid="apply-app-update"/);

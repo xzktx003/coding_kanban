@@ -2,7 +2,9 @@ import { Download } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import type { GitAutoUpdateStatus } from "@agent-orchestrator/shared";
-import { getAppVersion } from "../../../lib/api";
+import { checkForAppUpdate, getAppVersion } from "../../../lib/api";
+import { GitUpdateWorktreeDetails } from "../../../components/GitUpdateWorktreeDetails";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 
 const VERSION_POLL_INTERVAL_MS = 3_000;
 
@@ -14,6 +16,8 @@ export function SessionRemoteUpdateNotice({
   onOpenUpdate: () => void;
 }) {
   const [status, setStatus] = useState<GitAutoUpdateStatus | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
 
   useEffect(() => {
     if (!active) return;
@@ -73,6 +77,37 @@ export function SessionRemoteUpdateNotice({
             ? "无法安全快进"
             : "远程更新受阻"
       : label;
+  if (status.phase === "conflict" && status.worktree) {
+    const recheck = async () => {
+      setChecking(true);
+      setCheckFailed(false);
+      try {
+        setStatus(await checkForAppUpdate());
+      } catch {
+        setCheckFailed(true);
+      } finally {
+        setChecking(false);
+      }
+    };
+    return (
+      <Popover>
+        <PopoverTrigger asChild>
+          <button type="button" className="session-remote-update-notice" title={detail ?? label}>
+            <Download size={15} aria-hidden="true" />
+            <span>{displayLabel}</span>
+          </button>
+        </PopoverTrigger>
+        <PopoverContent className="git-update-session-panel" align="end" aria-label="更新受阻详情">
+          <p>{detail}</p>
+          <GitUpdateWorktreeDetails worktree={status.worktree} />
+          <button type="button" className="session-sync-retry" onClick={() => void recheck()} disabled={checking}>
+            {checking ? "正在检查" : "重新检查"}
+          </button>
+          {checkFailed && <p role="status">暂时无法检查，请稍后再试。</p>}
+        </PopoverContent>
+      </Popover>
+    );
+  }
   return (
     <button
       type="button"

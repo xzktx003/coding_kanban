@@ -130,7 +130,7 @@ test("checks the configured GitLab upstream even when origin remains unchanged",
   }
 });
 
-test("reports local worktree conflicts only after the user confirms the pull", async () => {
+test("detects blockers without modifying the index and clears them at the same upstream head", async () => {
   const fixture = await createRemoteFixture();
   try {
     const originalHead = git(fixture.local, ["rev-parse", "HEAD"]);
@@ -139,18 +139,23 @@ test("reports local worktree conflicts only after the user confirms the pull", a
     git(fixture.peer, ["add", "tracked.txt"]);
     git(fixture.peer, ["commit", "-m", "remote update"]);
     git(fixture.peer, ["push"]);
-    let cancelledFinalizers = 0;
+    let scheduledFinalizers = 0;
+    const index = await readFile(join(fixture.local, ".git", "index"));
 
     const service = new GitAutoUpdateService({
       sourceRoot: fixture.local,
       intervalMinutes: 30,
-      scheduleUpdateFinalize: async () => () => {
-        cancelledFinalizers += 1;
+      scheduleUpdateFinalize: async () => {
+        scheduledFinalizers += 1;
+        return () => {};
       },
     });
     const available = await service.checkNow();
 
-    assert.equal(available.phase, "available");
+    assert.equal(available.phase, "conflict");
+    assert.equal(available.conflictReason, "local-changes");
+    assert.deepEqual(available.worktree?.differentPaths, ["tracked.txt"]);
+    assert.deepEqual(await readFile(join(fixture.local, ".git", "index")), index);
     assert.equal(git(fixture.local, ["rev-parse", "HEAD"]), originalHead);
     assert.equal(
       await readFile(join(fixture.local, "tracked.txt"), "utf8"),
@@ -161,18 +166,25 @@ test("reports local worktree conflicts only after the user confirms the pull", a
 
     assert.equal(conflict.phase, "conflict");
     assert.equal(conflict.conflictReason, "local-changes");
-    assert.equal(cancelledFinalizers, 1);
+    assert.equal(scheduledFinalizers, 0);
     assert.equal(git(fixture.local, ["rev-parse", "HEAD"]), originalHead);
     assert.equal(git(fixture.local, ["diff", "--name-only"]), "tracked.txt");
     assert.throws(() =>
       git(fixture.local, ["rev-parse", "--verify", "MERGE_HEAD"]),
     );
+    await writeFile(join(fixture.local, "tracked.txt"), "initial\n");
+    const recovered = await service.checkNow();
+    assert.equal(recovered.remoteHead, available.remoteHead);
+    assert.equal(recovered.phase, "available");
+    assert.equal(recovered.conflictReason, null);
+    assert.equal(git(fixture.local, ["rev-parse", "HEAD"]), originalHead);
+    assert.equal(scheduledFinalizers, 0);
   } finally {
     await fixture.cleanup();
   }
 });
 
-test("reports diverged history only after confirmation without creating a merge commit", async () => {
+test("detects diverged history and leaves both branches intact even after confirmation", async () => {
   const fixture = await createRemoteFixture();
   try {
     await writeFile(join(fixture.local, "local.txt"), "local commit\n");
@@ -191,7 +203,8 @@ test("reports diverged history only after confirmation without creating a merge 
     });
     const available = await service.checkNow();
 
-    assert.equal(available.phase, "available");
+    assert.equal(available.phase, "conflict");
+    assert.equal(available.conflictReason, "diverged");
     assert.equal(git(fixture.local, ["rev-parse", "HEAD"]), localHead);
 
     const conflict = await service.applyUpdate();
@@ -203,6 +216,72 @@ test("reports diverged history only after confirmation without creating a merge 
   } finally {
     await fixture.cleanup();
   }
+});
+
+test("shows matching files separately and protects divergent, untracked and ignored files", async t => {
+  const { local, peer, cleanup } = await createRemoteFixture();
+  t.after(cleanup);
+  await writeFile(join(peer, "tracked.txt"), "same local bytes\n");
+  await writeFile(join(peer, "untracked.txt"), "upstream only\n");
+  await writeFile(join(peer, ":ignored.txt"), "same ignored bytes\n");
+  git(peer, ["add", "--all"]);
+  git(peer, ["commit", "-m", "incoming additions"]);
+  git(peer, ["push"]);
+  await writeFile(join(local, "tracked.txt"), "same local bytes\n");
+  await writeFile(join(local, "untracked.txt"), "private draft\n");
+  await writeFile(join(local, ":ignored.txt"), "same ignored bytes\n");
+  await writeFile(join(local, ".gitignore"), ":ignored.txt\n");
+  const service = new GitAutoUpdateService({ sourceRoot: local, intervalMinutes: 10 });
+  const remoteHead = git(peer, ["rev-parse", "HEAD"]);
+  const originalHead = git(local, ["rev-parse", "HEAD"]);
+  const index = await readFile(join(local, ".git", "index"));
+  const check = await service.checkNow();
+  assert.equal(check.phase, "conflict");
+  assert.deepEqual(check.worktree?.differentPaths, ["untracked.txt"]);
+  assert.deepEqual(check.worktree?.matchingPaths, [":ignored.txt", "tracked.txt"]);
+  assert.deepEqual(await readFile(join(local, ".git", "index")), index);
+  assert.equal((await service.applyUpdate()).phase, "conflict");
+  assert.equal(git(local, ["rev-parse", "HEAD"]), originalHead);
+  assert.equal(await readFile(join(local, "untracked.txt"), "utf8"), "private draft\n");
+
+  // Staging the identical tracked version is safe in the fixture, but an
+  // occupied ignored path must still prevent the real fast-forward.
+  git(local, ["add", "tracked.txt"]);
+  await rm(join(local, "untracked.txt"));
+  assert.equal((await service.applyUpdate()).phase, "conflict");
+  assert.equal(await readFile(join(local, ":ignored.txt"), "utf8"), "same ignored bytes\n");
+  await rm(join(local, ":ignored.txt"));
+  const recovered = await service.checkNow();
+  assert.equal(recovered.remoteHead, remoteHead);
+  assert.equal(recovered.phase, "available");
+  assert.equal(git(local, ["rev-parse", "HEAD"]), originalHead);
+  assert.equal((await service.applyUpdate()).phase, "updated");
+  assert.equal(git(local, ["rev-parse", "HEAD"]), remoteHead);
+  assert.equal(await readFile(join(local, ".gitignore"), "utf8"), ":ignored.txt\n");
+});
+
+test("a worktree change after check still blocks explicit fast-forward even with autostash configured", async t => {
+  const { local, peer, cleanup } = await createRemoteFixture();
+  t.after(cleanup);
+  await writeFile(join(peer, "tracked.txt"), "incoming\n");
+  git(peer, ["commit", "-am", "incoming"]);
+  git(peer, ["push"]);
+  git(local, ["config", "merge.autostash", "true"]);
+  const originalHead = git(local, ["rev-parse", "HEAD"]);
+  let cancelled = false;
+  const service = new GitAutoUpdateService({
+    sourceRoot: local, intervalMinutes: 10,
+    scheduleUpdateFinalize: async () => {
+      await writeFile(join(local, "tracked.txt"), "late edit\n");
+      return () => { cancelled = true; };
+    },
+  });
+  assert.equal((await service.checkNow()).phase, "available");
+  assert.equal((await service.applyUpdate()).phase, "conflict");
+  assert.equal(cancelled, true);
+  assert.equal(git(local, ["rev-parse", "HEAD"]), originalHead);
+  assert.equal(git(local, ["stash", "list"]), "");
+  assert.equal(await readFile(join(local, "tracked.txt"), "utf8"), "late edit\n");
 });
 
 test("coalesces concurrent checks into one Git operation", async () => {

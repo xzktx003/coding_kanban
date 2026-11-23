@@ -157,6 +157,13 @@ export type GitAutoUpdateConflictReason =
   | "diverged"
   | "merge-blocked";
 
+export interface GitUpdateWorktree {
+  differentPaths: string[];
+  matchingPaths: string[];
+  unverifiedPaths: string[];
+  omittedPaths: number;
+}
+
 export interface GitAutoUpdateStatus {
   enabled: boolean;
   intervalMinutes: 10 | 15 | 30 | null;
@@ -167,6 +174,7 @@ export interface GitAutoUpdateStatus {
   lastUpdatedAt: string | null;
   conflictReason: GitAutoUpdateConflictReason | null;
   message: string | null;
+  worktree?: GitUpdateWorktree;
 }
 
 export interface AppVersionResponse {

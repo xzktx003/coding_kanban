@@ -1477,6 +1477,7 @@ export default function App({
                 : "update-error",
           branch: autoUpdateNotice.branch,
           shortHead: autoUpdateNotice.remoteHead?.slice(0, 8) ?? null,
+          worktree: autoUpdateNotice.worktree,
           message:
             autoUpdateNotice.message ??
             "自动更新未完成，请检查本地仓库状态后重新检查。",
@@ -1554,11 +1555,6 @@ export default function App({
   }
 
   function handleRetryAppUpdate() {
-    if (appVersion?.autoUpdate?.phase === "conflict") {
-      beginPullAndHotUpdate();
-      return;
-    }
-
     setDismissedAutoUpdateNotice(null);
     setAppVersion((current) =>
       current?.autoUpdate

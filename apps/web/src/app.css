@@ -9666,6 +9666,52 @@ select optgroup {
   white-space: nowrap;
 }
 
+.git-update-warning {
+  position: relative;
+}
+.git-update-warning > summary {
+  list-style: none;
+}
+.git-update-warning > summary::-webkit-details-marker {
+  display: none;
+}
+.git-update-warning-panel,
+.session-mode .git-update-session-panel {
+  width: min(360px, calc(100vw - 24px));
+  max-height: min(440px, 65dvh);
+  overflow: auto;
+  font-size: 13px;
+}
+.git-update-warning-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  display: grid;
+  gap: 8px;
+  color: var(--text-primary);
+  background: var(--surface-raised, var(--panel, #272624));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  box-shadow: 0 6px 24px #0003;
+}
+.git-update-warning-panel button {
+  justify-self: start;
+  padding: 6px 12px;
+}
+.git-update-worktree-details {
+  display: grid;
+  gap: 8px;
+  margin-block: 8px;
+}
+.git-update-worktree-details ul {
+  padding-inline-start: 16px;
+  margin: 3px 0 0;
+  list-style: disc;
+  overflow-wrap: anywhere;
+}
+
 /* Terminal toolbar: sidebar tools and user-owned quick links. */
 .terminal-quick-links {
   width: min(360px, calc(100vw - 24px));

@@ -1,3 +1,6 @@
+import type { GitUpdateWorktree } from "@agent-orchestrator/shared";
+import { GitUpdateWorktreeDetails } from "./GitUpdateWorktreeDetails";
+
 export type AppUpdateBannerState =
   | { kind: "idle" }
   | {
@@ -15,6 +18,7 @@ export type AppUpdateBannerState =
       branch: string | null;
       shortHead: string | null;
       message: string;
+      worktree?: GitUpdateWorktree;
     }
   | {
       kind: "update-error";
@@ -158,12 +162,28 @@ export function AppUpdateBanner({
         ? "检测到新版本，但存在冲突"
         : "自动检查新版本失败";
 
+    if (state.kind === "update-conflict" && state.worktree) {
+      return (
+        <details className="git-update-warning">
+          <summary className="app-update-indicator app-update-indicator--warning" aria-label="查看更新受阻文件">
+            <span aria-hidden="true" className="app-update-indicator__light" />
+            更新异常
+          </summary>
+          <div className="git-update-warning-panel">
+            <strong>{label}</strong>
+            <p>{state.message}</p>
+            <GitUpdateWorktreeDetails worktree={state.worktree} />
+            <button type="button" data-testid="retry-app-update" onClick={onRetryUpdate}>重新检查</button>
+          </div>
+        </details>
+      );
+    }
     return (
       <AppUpdateIndicator
-        ariaLabel={`${label}，点击重试`}
+        ariaLabel={`${label}，点击重新检查`}
         onClick={onRetryUpdate}
         testId="retry-app-update"
-        title={`${label}。${versionLabel ? `${versionLabel}。` : ""}${state.message}。点击重试`}
+        title={`${label}。${versionLabel ? `${versionLabel}。` : ""}${state.message}。点击重新检查`}
         warning
       />
     );

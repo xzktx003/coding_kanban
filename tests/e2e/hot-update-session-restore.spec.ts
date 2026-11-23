@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
@@ -150,6 +150,7 @@ class IsolatedKanbanRuntime {
   backendPort = 0;
   frontendPort = 0;
   backend: ChildProcess | null = null;
+  gitBackend?: ReturnType<typeof import("../../apps/server/src/app")["buildServer"]>["app"];
   frontend: ChildProcess | null = null;
 
   constructor(readonly gitAutoPullIntervalMinutes?: 10 | 30) {}
@@ -220,6 +221,25 @@ class IsolatedKanbanRuntime {
   }
 
   async startBackend(): Promise<void> {
+    if (this.gitAutoPullIntervalMinutes) {
+      // Use the actual routes/service against the scratch repository without
+      // scheduling the machine's production online-update finalizer.
+      const [{ buildServer }, { AppVersionService }, { GitAutoUpdateService }] = await Promise.all([
+        import("../../apps/server/src/app.ts"),
+        import("../../apps/server/src/services/app-version-service.ts"),
+        import("../../apps/server/src/services/git-auto-update-service.ts"),
+      ]);
+      const { app } = buildServer({
+        sessionAttachmentRoot: join(this.root, "runtime", "uploads"),
+        appVersionService: new AppVersionService({ sourceRoot: this.sourceRoot }),
+        gitAutoUpdateService: new GitAutoUpdateService({
+          sourceRoot: this.sourceRoot, intervalMinutes: this.gitAutoPullIntervalMinutes,
+        }),
+      });
+      this.gitBackend = app;
+      await app.listen({ host: "127.0.0.1", port: this.backendPort });
+      return;
+    }
     const logFd = openSync(this.backendLogPath, "a");
     this.backend = spawn(
       resolve(REPOSITORY_ROOT, "apps/server/node_modules/.bin/tsx"),
@@ -229,6 +249,7 @@ class IsolatedKanbanRuntime {
         detached: true,
         env: {
           ...this.tmuxEnv,
+          SESSION_MODE_ENABLED: "0",
           APP_SOURCE_ROOT: this.sourceRoot,
           SERVER_BIND_HOST: "127.0.0.1",
           SERVER_PORT: String(this.backendPort),
@@ -290,17 +311,21 @@ class IsolatedKanbanRuntime {
     const logFd = openSync(this.frontendLogPath, "a");
     this.frontend = spawn(
       resolve(REPOSITORY_ROOT, "apps/web/node_modules/.bin/vite"),
-      ["--host", "127.0.0.1", "--port", String(this.frontendPort)],
+      ["--host", "0.0.0.0", "--port", String(this.frontendPort)],
       {
         cwd: resolve(REPOSITORY_ROOT, "apps/web"),
         detached: true,
         env: {
           ...process.env,
-          VITE_API_BASE_URL: this.backendUrl,
-          VITE_API_WS_URL: this.backendUrl.replace(/^http/, "ws"),
+          CHATGPT_DESKTOP_CANDIDATE_PORT: "",
+          CHATGPT_DESKTOP_CANDIDATE_LEGACY_ROUTES: "",
+          VITE_API_BASE_URL: "",
+          VITE_API_WS_URL: "",
           VITE_DEV_HTTPS: "0",
-          WEB_HOST: "127.0.0.1",
+          WEB_HOST: "0.0.0.0",
           WEB_PORT: String(this.frontendPort),
+          WEB_BACKEND_HOST: "127.0.0.1",
+          WEB_BACKEND_PORT: String(this.backendPort),
         },
         stdio: ["ignore", logFd, logFd],
       },
@@ -421,6 +446,7 @@ class IsolatedKanbanRuntime {
   }
 
   async dispose(): Promise<void> {
+    await this.gitBackend?.close();
     await stopProcess(this.backend);
     await stopProcess(this.frontend);
     try {
@@ -544,7 +570,11 @@ test("automatic Git polling reports conflicts and resumes the existing hot-updat
       `${runtime.backendUrl}/api/app-version`,
     );
 
-    await page.goto(runtime.frontendUrl);
+    const host = Object.values(networkInterfaces()).flat()
+      .find(address => address?.family === "IPv4" && !address.internal)?.address;
+    expect(host).toBeTruthy();
+    const frontendUrl = `http://${host}:${runtime.frontendPort}`;
+    await page.goto(frontendUrl);
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -555,7 +585,7 @@ test("automatic Git polling reports conflicts and resumes the existing hot-updat
 
     runtime.changeSourceRevision("local draft");
     const remoteHead = runtime.pushRemoteRevision("remote update");
-    const availableStatus = await requestJson<{
+    const blockedStatus = await requestJson<{
       phase: string;
       conflictReason: string | null;
       remoteHead: string | null;
@@ -564,16 +594,34 @@ test("automatic Git polling reports conflicts and resumes the existing hot-updat
       body: "{}",
     });
 
-    expect(availableStatus).toMatchObject({
-      phase: "available",
-      conflictReason: null,
+    expect(blockedStatus).toMatchObject({
+      phase: "conflict",
+      conflictReason: "local-changes",
       remoteHead,
+      worktree: { differentPaths: ["revision.txt"] },
     });
     expect(runtime.sourceHead()).toBe(initialHead);
     expect(readFileSync(join(runtime.sourceRoot, "revision.txt"), "utf8")).toBe(
       "local draft\n",
     );
 
+    const conflictDetails = page.getByLabel("查看更新受阻文件");
+    await expect(conflictDetails).toBeVisible({ timeout: 20_000 });
+    await conflictDetails.click();
+    await expect(page.getByText("revision.txt", { exact: true })).toBeVisible();
+    const requests: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().includes("/api/app-update/"))
+        requests.push(new URL(request.url()).pathname);
+    });
+    const checkFinished = page.waitForResponse(response => response.url().endsWith("/api/app-update/check"));
+    await page.getByTestId("retry-app-update").click();
+    expect((await checkFinished).ok()).toBe(true);
+    expect(requests).toEqual(["/api/app-update/check"]);
+    expect(runtime.sourceHead()).toBe(initialHead);
+    await expect(page.getByTestId("pull-app-update")).toHaveCount(0);
+
+    runtime.restoreLocalSource();
     const availableIndicator = page.getByTestId("pull-app-update");
     await expect(availableIndicator).toBeVisible({ timeout: 20_000 });
     await expect(availableIndicator).toHaveAttribute(
@@ -583,24 +631,13 @@ test("automatic Git polling reports conflicts and resumes the existing hot-updat
     await expect(availableIndicator).toHaveClass(/app-update-indicator/);
     await expect(page.getByTestId("apply-app-update")).toHaveCount(0);
 
-    await availableIndicator.click();
-    const conflictIndicator = page.getByTestId("retry-app-update");
-    await expect(conflictIndicator).toBeVisible({ timeout: 20_000 });
-    await expect(conflictIndicator).toHaveAttribute(
-      "aria-label",
-      "检测到新版本，但存在冲突，点击重试",
-    );
-    await expect(conflictIndicator).toHaveAttribute(
-      "title",
-      /本地未提交修改会被覆盖/,
-    );
-    await expect(page.getByTestId("apply-app-update")).toHaveCount(0);
-
-    runtime.restoreLocalSource();
+    expect(requests).toEqual(["/api/app-update/check"]);
+    expect(runtime.sourceHead()).toBe(initialHead);
     await Promise.all([
       page.waitForEvent("framenavigated"),
-      page.getByTestId("retry-app-update").click(),
+      availableIndicator.click(),
     ]);
+    expect(requests).toEqual(["/api/app-update/check", "/api/app-update/apply"]);
 
     await expect
       .poll(() => runtime.sourceHead(), { timeout: 20_000 })
