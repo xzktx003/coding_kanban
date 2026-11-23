@@ -1,9 +1,15 @@
+import { useMemo } from "react";
 import type { Components } from "react-markdown";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { nativeMathMarkdown } from "../presentation/nativeMath";
+import {
+  markdownFileHref,
+  markdownFileReference,
+  MarkdownWorkspaceFileLink,
+} from "../presentation/MarkdownWorkspaceFileLink";
 
 /**
  * Small, dependency-isolated renderer used only while the rich transcript
@@ -50,17 +56,6 @@ const components: Components = {
       {children}
     </h3>
   ),
-  a: ({ href, children, ...props }) => (
-    <a
-      {...props}
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="text-primary underline underline-offset-2 break-all"
-    >
-      {children}
-    </a>
-  ),
   pre: ({ children, ...props }) => (
     <pre
       {...props}
@@ -79,13 +74,53 @@ const components: Components = {
   ),
 };
 
-export function TranscriptFallbackMarkdown({ value }: { value: string }) {
+export function TranscriptFallbackMarkdown({
+  value,
+  cwd,
+}: {
+  value: string;
+  cwd?: string | null;
+}) {
+  const markdownComponents = useMemo<Components>(
+    () => ({
+      ...components,
+      a: ({ node: _node, href, children, ...props }) => {
+        const className = "text-primary underline underline-offset-2 break-all";
+        const file = markdownFileReference(href, cwd);
+        return file ? (
+          <MarkdownWorkspaceFileLink
+            {...props}
+            href={href}
+            className={className}
+            file={file}
+            cwd={cwd}
+          >
+            {children}
+          </MarkdownWorkspaceFileLink>
+        ) : (
+          <a
+            {...props}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={className}
+          >
+            {children}
+          </a>
+        );
+      },
+    }),
+    [cwd],
+  );
   return (
     <div className="codex-transcript-fallback-markdown max-w-full min-w-0 break-words [overflow-wrap:anywhere]">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
-        components={components}
+        urlTransform={(url, key) =>
+          defaultUrlTransform(key === "href" ? markdownFileHref(url) : url)
+        }
+        components={markdownComponents}
       >
         {nativeMathMarkdown(value)}
       </ReactMarkdown>

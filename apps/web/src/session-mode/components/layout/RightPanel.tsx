@@ -155,7 +155,7 @@ export function RightPanel({ visible = true }: { visible?: boolean }) {
                 inert={activeRightPanelTab !== "files" || !visible}
               >
                 <Suspense fallback={<ToolLoading label="文件" />}>
-                  <FilesPanel />
+                  <FilesPanel visible={visible && activeRightPanelTab === "files"} />
                 </Suspense>
               </div>
             )}

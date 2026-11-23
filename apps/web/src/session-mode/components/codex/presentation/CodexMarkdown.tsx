@@ -30,6 +30,11 @@ import { editorHostFor } from "@session/features/codex-host/bridge";
 import { sessionDraftKey } from "@session/stores/useSessionDraftStore";
 import { parseFileReference, resolveLiteralFilePath } from "./fileReference";
 import {
+  markdownFileHref,
+  markdownFileReference,
+  MarkdownWorkspaceFileLink,
+} from "./MarkdownWorkspaceFileLink";
+import {
   decodeNativeFileCitation,
   remarkNativeFileCitations,
 } from "@session/features/native-citations/nativeFileCitations";
@@ -49,7 +54,6 @@ import {
 } from "./NativeMarkdownTable";
 import "./native-markdown.css";
 const math = createMathPlugin({ singleDollarTextMath: true });
-const referencePrefix = "#codex-file=";
 const MarkdownStreaming = createContext(false);
 // Definitions can resolve references in earlier blocks. Streamdown normally
 // parses blocks separately, so completed documents with definitions must be
@@ -224,17 +228,13 @@ export function CodexMarkdown({
             node.data.hProperties ??= {};
             node.data.hProperties["data-native-link-href"] = node.url;
           }
-          if (
-            node.type === "link" &&
-            node.url &&
-            parseFileReference(node.url, cwd)
-          )
-            node.url = referencePrefix + encodeURIComponent(node.url);
+          if (node.type === "link" && node.url)
+            node.url = markdownFileHref(node.url);
           for (const child of node.children ?? []) visit(child as typeof tree);
         };
         visit(tree);
       },
-    [cwd, imagesAsLinks],
+    [imagesAsLinks],
   );
   const components = useMemo<Components>(
     () => ({
@@ -370,44 +370,34 @@ export function CodexMarkdown({
         const displayHref = approvedHref
           ? (nativeHotlineLink(approvedHref) ?? approvedHref)
           : approvedHref;
-        let reference = displayHref;
-        if (reference?.startsWith(referencePrefix)) {
-          try {
-            reference = decodeURIComponent(
-              reference.slice(referencePrefix.length),
-            );
-          } catch {
-            reference = undefined;
-          }
-        }
-        const file = reference ? parseFileReference(reference, cwd) : null;
+        const file = markdownFileReference(displayHref, cwd);
+        if (file)
+          return (
+            <MarkdownWorkspaceFileLink
+              {...props}
+              href={href}
+              file={file}
+              cwd={cwd}
+            >
+              {children}
+            </MarkdownWorkspaceFileLink>
+          );
         const anchor = (
           <a
             {...props}
-            href={file ? href : displayHref}
-            className={file ? props.className : "codex-native-external-link"}
-            title={file?.path ?? props.title}
-            onClick={(event) => {
-              if (!file) return;
-              event.preventDefault();
-              event.stopPropagation();
-              void openWorkspaceFileReference(file, cwd);
-            }}
+            href={displayHref}
+            className="codex-native-external-link"
           >
-            {file ? (
-              children
-            ) : (
-              <NativeExternalLinkLabel key={displayHref} href={displayHref}>
-                {children}
-              </NativeExternalLinkLabel>
-            )}
+            <NativeExternalLinkLabel key={displayHref} href={displayHref}>
+              {children}
+            </NativeExternalLinkLabel>
           </a>
         );
-        return !file && displayHref && nativeSlackUrl(displayHref) ? (
+        return displayHref && nativeSlackUrl(displayHref) ? (
           <NativeSlackPreview href={displayHref}>{anchor}</NativeSlackPreview>
-        ) : !file && displayHref && nativeGithubPullRequest(displayHref) ? (
+        ) : displayHref && nativeGithubPullRequest(displayHref) ? (
           <NativeGithubPreview href={displayHref}>{anchor}</NativeGithubPreview>
-        ) : file || !displayHref ? (
+        ) : !displayHref ? (
           anchor
         ) : (
           <NativeWebsitePreview href={displayHref}>

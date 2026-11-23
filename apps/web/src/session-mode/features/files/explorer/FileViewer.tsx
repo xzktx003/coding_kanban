@@ -50,6 +50,7 @@ import { useTodoStore } from "@session/stores/useTodoStore";
 import { CodeEditor } from "../editor/CodeEditor";
 import { EditorGitBlame } from "../editor/EditorGitBlame";
 import { OFFICE_EXTENSIONS } from "./officeFileTypes";
+import { WorkspaceImagePreview } from "./WorkspaceImagePreview";
 const OfficeView = lazy(() =>
   import("./OfficeView").then((module) => ({ default: module.OfficeView })),
 );
@@ -93,7 +94,13 @@ function localPath(
     return null;
   }
 }
-export function FileViewer({ filePath }: { filePath: string }) {
+export function FileViewer({
+  filePath,
+  previewActive = true,
+}: {
+  filePath: string;
+  previewActive?: boolean;
+}) {
   const registeredRoot = useEditorStore((s) => s.roots[filePath]);
   const workspaceRoot = useWorkspaceStore((s) => s.cwd);
   const root =
@@ -369,18 +376,7 @@ export function FileViewer({ filePath }: { filePath: string }) {
       </Suspense>
     );
   if (image)
-    return (
-      <div className="h-full overflow-auto p-3">
-        <img
-          alt={filePath.split("/").pop()}
-          className="max-w-full object-contain"
-          src={buildEventUrl(
-            (root === "/" ? "/local-files/asset?" : "/workspace-files/asset?") +
-              new URLSearchParams({ root, path: filePath }).toString(),
-          )}
-        />
-      </div>
-    );
+    return previewActive ? <WorkspaceImagePreview root={root} path={filePath} /> : null;
   const large = (doc?.base.split("\n").length ?? 0) > 500;
   const revealBeyondPreview =
     reveal?.path === filePath &&

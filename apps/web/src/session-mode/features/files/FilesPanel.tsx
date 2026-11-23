@@ -38,7 +38,7 @@ function readTreeSize() {
   return 35;
 }
 
-export default function FilesPanel() {
+export default function FilesPanel({ visible = true }: { visible?: boolean } = {}) {
   const { openFiles, activeFile, closeFile, setActiveFile, revealLocation } =
     useEditorStore();
   const { cwd, projects } = useWorkspaceStore();
@@ -604,7 +604,7 @@ export default function FilesPanel() {
                       </div>
                     }
                   >
-                    <FileViewer filePath={path} />
+                    <FileViewer filePath={path} previewActive={visible && activeFile === path} />
                   </Suspense>
                 </div>
               ))}

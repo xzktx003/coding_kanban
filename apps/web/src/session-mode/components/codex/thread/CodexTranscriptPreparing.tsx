@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { ServerNotification } from "@session/bindings";
 import { useCodexStore } from "../stores/useCodexStore";
+import { useCodexContentOwner } from "../presentation/ownerContext";
 import {
   streamingTranscriptPreview,
   transcriptPreview,
@@ -25,6 +26,7 @@ export function CodexTranscriptPreparing({
   onRetry?: () => void;
   onRefresh?: () => void;
 }) {
+  const { cwd } = useCodexContentOwner(threadId);
   const events = useCodexStore(
     (state) => state.events[threadId] ?? EMPTY_EVENTS,
   );
@@ -86,7 +88,7 @@ export function CodexTranscriptPreparing({
             data-owner-thread={threadId}
             className={`whitespace-pre-wrap break-words leading-relaxed ${row.role === "user" ? "self-end max-w-[85%] rounded-2xl bg-muted px-4 py-2" : "w-full min-w-0"}`}
           >
-            <TranscriptFallbackMarkdown value={row.text} />
+            <TranscriptFallbackMarkdown value={row.text} cwd={cwd} />
           </div>
         ))}
         {streaming && (
@@ -94,7 +96,7 @@ export function CodexTranscriptPreparing({
             data-owner-thread={threadId}
             className="whitespace-pre-wrap break-words leading-relaxed"
           >
-            <TranscriptFallbackMarkdown value={streaming} />
+            <TranscriptFallbackMarkdown value={streaming} cwd={cwd} />
           </div>
         )}
       </div>

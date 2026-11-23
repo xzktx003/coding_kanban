@@ -61,6 +61,7 @@ function LayoutContent({ mainContent }: { mainContent: React.ReactNode }) {
     setRightPanelOpen,
     rightPanelSize,
     openRightPanelTabs,
+    activeRightPanelTab,
     setRightPanelSize,
     view,
     isRightPanelFocused,
@@ -73,6 +74,8 @@ function LayoutContent({ mainContent }: { mainContent: React.ReactNode }) {
   const mainPanelRef = useRef<ImperativePanelHandle>(null);
   const isMobile = useIsMobile();
   const mobileToolsOpen = isMobile && isRightPanelVisible;
+  const mobileToolsFullWidth =
+    activeRightPanelTab === "files" || openRightPanelTabs.includes("vscode");
   // Focus mode hides the main agent thread so the right panel (diff/tasks/etc.)
   // can take the full width — useful when reviewing a diff or reading notes
   // without the agent chat competing for attention.
@@ -241,7 +244,7 @@ function LayoutContent({ mainContent }: { mainContent: React.ReactNode }) {
               <div
                 className={
                   isMobile
-                    ? `absolute inset-y-0 right-0 z-40 ${openRightPanelTabs.includes("vscode") ? "w-full" : "w-[min(92vw,420px)]"}`
+                    ? `absolute inset-y-0 right-0 z-40 ${mobileToolsFullWidth ? "w-full" : "w-[min(92vw,420px)]"}`
                     : "session-dock-panel h-full"
                 }
                 hidden={!isRightPanelVisible}
