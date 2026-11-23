@@ -18,7 +18,7 @@
 - 原生宿主只保留明确的 `NODE_USE_ENV_PROXY=0/1`，不因代理地址存在就启用，不继承任意 `NODE_OPTIONS`；实际支持依赖 code-server 自带 Node 版本。官方 SDK 初始化不改 feature flag、网络请求或缓存策略，分段证据与代理红绿灯见 `docs/designs/codex-mode-audit-20261014/refresh-initialization-proxy-20261016.md`。
 
 - `pnpm install --frozen-lockfile`；Node.js 要求 `^20.19.0 || >=22.12.0`。默认会话运行层使用 TypeScript/Node；PTY、SQLite 无预编译包时需要本机编译工具。语音在 Codex 已登录时使用其转写，否则使用外部 whisper.cpp CLI。
-- 后端 `dev:app` 使用 `scripts/watch-server.mjs`：清单/锁文件变化先安装锁定依赖，再热更新网关；失败保留旧网关，保存源码/清单可重试。网关异常退出按 1/2/4 秒最多恢复三次；计划替换和关闭不触发重试，独立运行层仍复用。边界与回归见 `docs/startup.md`。
+- 后端 `dev:app` 使用 `scripts/watch-server.mjs`：清单/锁文件变化先安装锁定依赖，候选加载实际模块和配置成功后才交接；失败保留旧网关，保存生产源码/清单可重试。交接释放只读 SSE，已进入的写请求沿用关闭期限。网关异常退出按 1/2/4 秒最多恢复三次，独立运行层仍复用。边界与回归见 `docs/startup.md`。
 - 局域网开发页面通过 `scripts/vite-document-continuity.mjs` 保留断线前文档并重连 HMR；不兼容更新和服务代次变化只提示显式刷新，不自动整页重载或操作 Agent。仅 serve 生效；更新 Vite 时须验证其客户端结构契约，不能静默恢复自动刷新。手机尺寸／真实 HMR 回归与运行层启用边界见 `docs/session-interruption-safety.md`。
 - `pnpm dev:prepare`：编译 shared 与默认 TypeScript 运行层；`SESSION_MODE_ENABLED=0` 跳过运行层，显式 `SESSION_RUNTIME_BIN` 只校验已有可执行文件。`pnpm dev` 与 `pnpm dev:restart` 自动执行准备。
 - `pnpm session:status`：检查会话服务和运行产物；编译不替换已有运行进程或停止 Agent，详细流程见 `docs/startup.md`。
@@ -199,7 +199,7 @@
 
 ### 独立 Codex 模式
 
-- 工作台实现包含会话、终端、Codex、ChatGPT 四种模式，共用 `WorkbenchModeSwitch`；自 2026-11-09 起切换栏只显示前三种，ChatGPT 入口按用户要求隐藏。ChatGPT 代码和 `mode=chatgpt` 深链保留以便接续；在用户恢复开发前，不继续其功能实现或重启/清理相关服务。暂停进度见下节。
+- `WorkbenchModeSwitch` 只显示会话和终端，首页只恢复这两种模式的选择。独立 Codex 和 ChatGPT 保留实现及 `mode=codex`、`mode=chatgpt` 深链。ChatGPT 自 2026-11-09 起暂停开发，在用户恢复开发前，不继续其功能实现或重启/清理相关服务。暂停进度见下节。
 - 官方 VSIX 保持不修改；宿主与自有伴随扩展位于 `packages/native-codex-host`，同源网关位于 `apps/server/src/routes/native-codex.ts`。配置与阶段验收见 `docs/codex-workbench-mode.md`。
 - surface 适配只能调整自有样式与观察，不得移动原生 iframe/父节点或替换 MessagePort；隐藏模式停止观察，保留 iframe。真实宿主验收使用隔离 HOME/fixture，不得停止正式 Agent。
 - Codex 宿主显式 `--auto-open-new-chats` 打开两个独立原生新聊天，禁止与 fixture 参数混用。连接副本模式只复制用户授权的登录配置到全新私有 HOME，不导入历史；`--shared-codex-home` 仅在用户明确授权后创建私有链接视图，共用授权的登录配置和持久历史，同时隔离 IPC、app-server control、临时目录、日志和缓存，且不得接管默认 CLI socket。项目历史 Resume 必须使用精确 thread UUID 和受限列号；公共 composer 只能向会话 store 当前选中的单个 thread 提交，不得广播。原生新资源首发后的内部路由不等于编辑器 URI 更新，刷新验收须单独核对原生历史恢复。
@@ -234,7 +234,7 @@
 - 第四模式可显式配置 owned `0700`、非 tmpfs 的 `historyRoot`，持久化原生会话 rollout 和受限本地项目元数据；登录和任务队列不迁入。历史目录由账号摘要、排他租约及精确 native 进程身份共同保护，旧实例未确认退出不得复用或接管。项目快照只有在旧容器/native 确认退出、旧 HOME 与账号和固定项目根的身份可核验时才能封存恢复，未知保持原数据并明确失败；见 `docs/designs/chatgpt-desktop-mode-20261103/project-persistence-20261105.md`。`supervisor-init` / `supervise` 为私有配置显式管理新代次，状态未知拒绝重建；当前在线实例不自动切换。真实回复跨独立目录复制恢复已验证，机器重启后旧 HOME 消失与长期登录尚待验收，见 `docs/designs/chatgpt-desktop-mode-20261103/persistent-history.md`。
 - 新建 supervisor 若在启动时记录完整身份锚，可在原 manager 退出后、旧 view 为零且输出流干净时复附着同一 native，并重开其精确历史 owner；缺锚、残留 view、账号/身份变化或发布结果未知时拒绝，不启动第二个 native、不自动 resume 或发送。恢复后的项目监视状态明确报异常并保留 pending；真实账号及 8503 尚未启用，见 `docs/designs/chatgpt-desktop-mode-20261103/manager-reattachment-20261105.md`。
 - 第四模式原界面的错误重连按钮只在可信用户点击后读取固定 profile；同代刷新当前 iframe，换代更新目标，旧文档或隐藏模式的迟到结果不得生效，不能自动 resume 或发送。热更新须保留既有 iframe 与未发送草稿，验证和边界见 `docs/designs/chatgpt-desktop-mode-20261103/profile-reconnect.md`。
-- 恢复第四模式开发后，最小专项检查为 `pnpm --filter @agent-orchestrator/chatgpt-desktop-host run check`、该包 `test`、服务端 profile/路由测试及前端第四模式、三种可见模式切换、直接深链和窄屏回归。当前用户已暂停开发，未执行这些检查。真实原包、账号与 Mac 关卡须单列；缺少夹具的跳过不计通过。方案、协议和剩余关卡见 `docs/designs/chatgpt-desktop-mode-20261103/`。
+- 恢复第四模式开发后，最小专项检查为 `pnpm --filter @agent-orchestrator/chatgpt-desktop-host run check`、该包 `test`、服务端 profile/路由测试及前端第四模式、会话与终端切换、直接深链和窄屏回归。当前用户已暂停开发，未执行这些检查。真实原包、账号与 Mac 关卡须单列；缺少夹具的跳过不计通过。方案、协议和剩余关卡见 `docs/designs/chatgpt-desktop-mode-20261103/`。
 
 ### 开发source map契约
 
