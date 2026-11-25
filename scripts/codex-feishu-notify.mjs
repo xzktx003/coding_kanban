@@ -1053,6 +1053,18 @@ export async function runCodexFeishuNotification({
     LARKSUITE_CLI_NO_UPDATE_NOTIFIER: "1",
     LARKSUITE_CLI_NO_SKILLS_NOTIFIER: "1",
   };
+  const notificationProxy = env.FEISHU_NOTIFY_HTTPS_PROXY?.trim();
+  if (notificationProxy) {
+    if (
+      !/^https?:\/\//i.test(notificationProxy) ||
+      !URL.canParse(notificationProxy)
+    ) {
+      throw new Error("FEISHU_NOTIFY_HTTPS_PROXY must be an HTTP(S) proxy URL");
+    }
+    const proxyUrl = new URL(notificationProxy).href;
+    commandEnv.HTTPS_PROXY = proxyUrl;
+    commandEnv.https_proxy = proxyUrl;
+  }
   // Only the fixed Kanban child receives this context. Do not forward the
   // private native identity to lark-cli or include it in the message card.
   const idempotencyNotification =

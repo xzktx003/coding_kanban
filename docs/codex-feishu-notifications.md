@@ -88,6 +88,7 @@ FEISHU_NOTIFY_MAX_ATTEMPTS=2
 
 配置边界：
 
+- `FEISHU_NOTIFY_HTTPS_PROXY`：主机无法直连飞书时，在私有 `.env` 中填入 HTTP(S) 代理 URL。仅通知发送器启动的 `lark-cli` 使用此代理，覆盖该子进程继承的 HTTPS 代理环境变量。
 - `FEISHU_NOTIFY_MESSAGE_CHUNK_CHARS`：1000–30000，默认 12000；控制完整最后输出的单张卡片分片大小，不截断正文。
 - `FEISHU_NOTIFY_TIMEOUT_MS`：1000–30000，默认 10000。
 - `FEISHU_NOTIFY_MAX_ATTEMPTS`：1–3，默认 2。

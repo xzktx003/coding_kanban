@@ -24,6 +24,50 @@ const completion = {
   "last-assistant-message": "Implemented the requested notification bridge.",
 };
 
+test("uses the notification HTTPS proxy in the Lark CLI child only", async () => {
+  const env = {
+    FEISHU_NOTIFY_USER_ID: "ou_user123",
+    FEISHU_NOTIFY_HTTPS_PROXY: "https://feishu-proxy.example:8443/",
+    HTTPS_PROXY: "http://general-proxy.example:8080/",
+    https_proxy: "http://general-proxy.example:8080/",
+  };
+  const inheritedProxy = process.env.HTTPS_PROXY;
+
+  const result = await runCodexFeishuNotification({
+    rawNotification: JSON.stringify(completion),
+    env,
+    runCommand: async (binary, _args, options) => {
+      assert.equal(binary, "lark-cli");
+      assert.equal(options.env.HTTPS_PROXY, env.FEISHU_NOTIFY_HTTPS_PROXY);
+      assert.equal(options.env.https_proxy, env.FEISHU_NOTIFY_HTTPS_PROXY);
+      return { stdout: JSON.stringify({ ok: true }) };
+    },
+  });
+
+  assert.equal(result.status, "sent");
+  assert.equal(env.HTTPS_PROXY, "http://general-proxy.example:8080/");
+  assert.equal(process.env.HTTPS_PROXY, inheritedProxy);
+});
+
+test("rejects an invalid notification HTTPS proxy without invoking Lark CLI", async () => {
+  let invocations = 0;
+  await assert.rejects(
+    runCodexFeishuNotification({
+      rawNotification: JSON.stringify(completion),
+      env: {
+        FEISHU_NOTIFY_USER_ID: "ou_user123",
+        FEISHU_NOTIFY_HTTPS_PROXY: "file:///local-path",
+      },
+      runCommand: async () => {
+        invocations += 1;
+        return { stdout: JSON.stringify({ ok: true }) };
+      },
+    }),
+    /FEISHU_NOTIFY_HTTPS_PROXY must be an HTTP\(S\) proxy URL/,
+  );
+  assert.equal(invocations, 0);
+});
+
 test("keeps formula source and never invokes an image renderer", async () => {
   const event = {
     ...completion,
