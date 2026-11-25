@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { Keyboard } from "lucide-react";
 
 import type { MobileTerminalInput } from "../lib/use-mobile-terminal-input";
+import { isMobileComposerSingleKey } from "../lib/mobile-terminal-controls";
 
 interface MobileAgentComposerProps {
   input: Pick<MobileTerminalInput, "draft" | "resolve" | "retry" | "send" | "setText">;
@@ -21,19 +22,26 @@ export function MobileAgentComposer({
   const composingRef = useRef(false);
   const { text, delivery } = input.draft;
   const canSend = writable && text.length > 0 && !delivery;
+  const showSingleKey = isMobileComposerSingleKey(text) && !delivery;
+
+  const sendDraft = (mode: "send" | "key") => {
+    if (canSend && !composingRef.current) void input.send(mode);
+  };
 
   return (
     <form
       className="phone-terminal-composer"
       onSubmit={(event) => {
         event.preventDefault();
-        if (canSend && !composingRef.current) void input.send("send");
+        sendDraft("send");
       }}
     >
       {delivery?.status === "rejected" && (
         <div className="phone-terminal-composer-notice" role="alert">
           <span>
-            {delivery.nextFrame === 1 ? "文字已写入，回车未发送" : "文字未发送"}
+            {delivery.nextFrame === 1
+              ? "文字已写入，回车未发送"
+              : delivery.mode === "key" ? "按键未发送" : "文字未发送"}
             {delivery.message && ` · ${delivery.message}`}
           </span>
           <button
@@ -94,12 +102,25 @@ export function MobileAgentComposer({
             )
               return;
             event.preventDefault();
-            if (canSend) void input.send("send");
+            sendDraft("send");
           }}
           placeholder="输入文字或命令"
           rows={Math.min(4, text.split("\n").length)}
           value={text}
         />
+        {showSingleKey && (
+          <button
+            aria-label="发送单键"
+            className="phone-terminal-key phone-terminal-send-key"
+            disabled={!canSend}
+            onClick={() => sendDraft("key")}
+            onPointerDown={(event) => event.preventDefault()}
+            title="向当前终端发送单个按键"
+            type="button"
+          >
+            按键
+          </button>
+        )}
         <button
           className="phone-terminal-send"
           disabled={!canSend}

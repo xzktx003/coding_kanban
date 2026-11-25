@@ -116,6 +116,7 @@ beforeEach(() => {
   lifecycle.failChatgpt = false;
   localStorage.clear();
   history.replaceState(null, "", "/?mode=codex");
+  document.title = "Agent Orchestrator";
 });
 
 it("opens Codex directly without starting either unvisited workbench", async () => {
@@ -218,10 +219,12 @@ it("synchronizes Codex deep links with mobile history without duplicate mounts",
     history.replaceState(null, "", "/mobile?session=abc&mode=terminal#details");
     fireEvent.popState(window);
     const terminal = await screen.findByTestId("terminal-app");
+    expect(document.title).toBe("终端 · Agent Orchestrator");
     expect(codex.closest("[hidden][inert]")).not.toBeNull();
     history.replaceState(null, "", "/mobile?session=abc&mode=codex#details");
     fireEvent.popState(window);
     await waitFor(() => expect(codex.getAttribute("data-active")).toBe("true"));
+    expect(document.title).toBe("Agent Orchestrator");
     expect(terminal.getAttribute("data-active")).toBe("false");
     expect(changed.mock.calls.map(([event]) => event.detail)).toEqual([
       "terminal",

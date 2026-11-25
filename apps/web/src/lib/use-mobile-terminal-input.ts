@@ -8,6 +8,7 @@ import {
 } from "./api";
 import {
   buildMobileComposerInputFrames,
+  isMobileComposerSingleKey,
   sendMobileComposerFrames,
   type MobileComposerSendMode,
 } from "./mobile-terminal-controls";
@@ -41,7 +42,9 @@ function readDraft(storage: Storage, id: string): Draft {
     if (
       delivery &&
       typeof delivery.token === "string" &&
-      (delivery.mode === "send" || delivery.mode === "paste") &&
+      (delivery.mode === "send" ||
+        delivery.mode === "paste" ||
+        (delivery.mode === "key" && isMobileComposerSingleKey(draft.text))) &&
       (delivery.nextFrame === 0 ||
         (delivery.nextFrame === 1 && delivery.mode === "send")) &&
       (delivery.status === "rejected" || delivery.status === "uncertain")
@@ -143,6 +146,7 @@ export function useMobileTerminalInput(
     const current = getDraft(id);
     if (
       !current.text ||
+      (mode === "key" && !isMobileComposerSingleKey(current.text)) ||
       (retry ? current.delivery?.status !== "rejected" : current.delivery)
     ) {
       return;
@@ -156,8 +160,8 @@ export function useMobileTerminalInput(
     };
     const draft = { text: current.text, delivery };
     pending.current.set(id, draft);
-    // If the browser closes before the receipt, the next visit must verify the
-    // terminal rather than resending either a paste or an Enter.
+    // If the browser closes before the receipt, keep the draft pending until
+    // the user checks whether the terminal received the input.
     updateDraft(id, draft);
 
     const result = await enqueue(id, () =>

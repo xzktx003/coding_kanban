@@ -228,13 +228,17 @@ const SHIFTED_MOBILE_TERMINAL_INPUTS: Partial<
   "arrow-right": "\x1b[1;2C",
 };
 
-export type MobileComposerSendMode = "send" | "paste";
+export type MobileComposerSendMode = "send" | "paste" | "key";
 
 const BRACKETED_PASTE_START = "\x1b[200~";
 const BRACKETED_PASTE_END = "\x1b[201~";
 
 function normalizeComposerText(text: string): string {
   return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
+export function isMobileComposerSingleKey(text: string): boolean {
+  return text.length === 1 && /^[\x20-\x7e]$/.test(text);
 }
 
 export function buildMobileComposerInput(
@@ -248,6 +252,12 @@ export function buildMobileComposerInputFrames(
   text: string,
   mode: MobileComposerSendMode,
 ): string[] {
+  if (mode === "key") {
+    if (!isMobileComposerSingleKey(text)) {
+      throw new Error("请输入一个可打印的终端按键");
+    }
+    return [text];
+  }
   const normalized = normalizeComposerText(text);
 
   const pastedPrompt =

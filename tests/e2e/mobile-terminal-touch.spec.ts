@@ -146,6 +146,16 @@ for (const transport of ["local", "ssh"] as const) {
       });
       expect(focus.ok()).toBeTruthy();
 
+      await page.addInitScript(() => {
+        document.addEventListener("focusin", ({ target }) => {
+          if (
+            target instanceof HTMLElement &&
+            target.matches(".xterm-helper-textarea")
+          ) {
+            document.body.dataset.terminalInputFocused = "true";
+          }
+        });
+      });
       await page.goto("/?view=mobile&mode=terminal");
       const rows = page.locator(".xterm-rows");
       await expect(rows).toContainText("logs");
@@ -213,6 +223,10 @@ for (const transport of ["local", "ssh"] as const) {
 
       const upper = await cellPoint(page, { column: 6, row: 5 });
       const lower = await cellPoint(page, { column: 6, row: 13 });
+      const helperTextarea = page.locator(
+        ".terminal-view .xterm-helper-textarea",
+      );
+      const composer = page.getByRole("textbox", { name: "输入文字或命令" });
       await moveTouch(page, context, browserName, [upper, lower]);
       await expect
         .poll(() =>
@@ -236,9 +250,37 @@ for (const transport of ["local", "ssh"] as const) {
           ]),
         ),
       ).toBeGreaterThan(0);
+      await expect(helperTextarea).not.toBeFocused();
+      await expect(composer).not.toBeFocused();
+
       const touchMode = page.getByRole("button", { name: "通过触控操作 tmux" });
       await touchMode.click();
       await expect(touchMode).toHaveAttribute("aria-pressed", "false");
+      const screen = page.locator(".xterm-screen");
+      await screen.evaluate((node) => {
+        node.addEventListener(
+          "touchend",
+          (event) => {
+            node.setAttribute(
+              "data-touch-end-canceled",
+              String(event.defaultPrevented),
+            );
+          },
+          { once: true },
+        );
+      });
+      await moveTouch(page, context, browserName, [upper, lower]);
+      await expect
+        .soft(screen)
+        .toHaveAttribute("data-touch-end-canceled", "true");
+
+      // Model a compatibility mouse event delivered after the finger lifts.
+      const mouse = { clientX: lower.x, clientY: lower.y, button: 0 };
+      await screen.dispatchEvent("mousedown", { ...mouse, buttons: 1 });
+      await screen.dispatchEvent("mouseup", { ...mouse, buttons: 0 });
+      await expect.soft(helperTextarea).not.toBeFocused();
+      await expect(composer).not.toBeFocused();
+
       const sent = page
         .waitForRequest(
           (candidate) => candidate.url().endsWith(`/${sessionId}/pointer`),
@@ -286,6 +328,9 @@ for (const transport of ["local", "ssh"] as const) {
         other.send(JSON.stringify({ type: "resize", cols: 92, rows: 28 }));
       }, sessionId);
       await expect.poll(clientWidth).toBe(92);
+      const frame = page.locator(".mobile-terminal-frame");
+      const frameHeight = () => frame.evaluate((element) => element.clientHeight);
+      const heightBeforeRefit = await frameHeight();
       const staleTouch = page.waitForResponse((candidate) =>
         candidate.url().endsWith(`/${sessionId}/pointer`),
       );
@@ -294,6 +339,7 @@ for (const transport of ["local", "ssh"] as const) {
       expect(rejected.status()).toBe(409);
       expect(rejected.headers()["x-terminal-input-rejected"]).toBe("1");
       await expect(page.getByRole("alert")).toContainText("终端已重新适配手机");
+      expect(await frameHeight()).toBe(heightBeforeRefit);
       await expect.poll(clientWidth).toBe(phoneWidth);
       expect(activePane()).toBe(first);
       const refittedRight = await cellPoint(page, {
@@ -303,8 +349,48 @@ for (const transport of ["local", "ssh"] as const) {
           ) + 3,
         row: 4,
       });
+      const freshTouch = page.waitForResponse((candidate) =>
+        candidate.url().endsWith(`/${sessionId}/pointer`),
+      );
       await page.touchscreen.tap(refittedRight.x, refittedRight.y);
+      expect((await freshTouch).status()).toBe(204);
       await expect.poll(activePane).toBe(second);
+      await expect(helperTextarea).toBeDisabled();
+      await expect(helperTextarea).toHaveAttribute("inputmode", "none");
+      await expect(page.locator("body")).not.toHaveAttribute(
+        "data-terminal-input-focused",
+        "true",
+      );
+      await composer.tap();
+      await expect(composer).toBeFocused();
+      await moveTouch(page, context, browserName, [
+        refittedRight,
+        { x: refittedRight.x + 18, y: refittedRight.y },
+      ]);
+      await expect(composer).not.toBeFocused();
+      await composer.tap();
+      await expect(composer).toBeFocused();
+
+      const readKey = [
+        "printf '\\nKEY?\\n'",
+        "IFS= read -rsn 1 single_key",
+        "printf '\\nGOT:%s\\n' \"$single_key\"",
+      ].join("; ");
+      tmux(["send-keys", "-t", second, "-l", readKey]);
+      tmux(["send-keys", "-t", second, "Enter"]);
+      const paneOutput = (pane: string) => tmux(["capture-pane", "-p", "-t", pane]);
+      await expect.poll(() => paneOutput(second)).toMatch(/^KEY\?$/m);
+      const sentKeys: string[] = [];
+      page.on("request", (candidate) => {
+        if (candidate.url().endsWith(`/${sessionId}/stdin`))
+          sentKeys.push(candidate.postDataJSON().input);
+      });
+      await composer.fill("q");
+      await page.getByRole("button", { name: "发送单键", exact: true }).tap();
+      await expect.poll(() => paneOutput(second)).toMatch(/^GOT:q$/m);
+      await expect(composer).toHaveValue("");
+      expect(paneOutput(first)).not.toMatch(/^GOT:/m);
+      expect(sentKeys).toEqual(["q"]);
     } finally {
       if (sessionId) await request.delete(`/api/agent-sessions/${sessionId}`);
       try {

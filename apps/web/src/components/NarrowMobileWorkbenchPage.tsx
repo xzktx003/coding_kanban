@@ -385,6 +385,7 @@ export function NarrowMobileWorkbenchPage({
   const [collapsedAttentionGroups, setCollapsedAttentionGroups] = useState<
     Set<MobileAttentionGroup>
   >(() => new Set());
+  const [sessionSearch, setSessionSearch] = useState("");
   const openSidebarButton = useRef<HTMLButtonElement>(null);
   const collapseSidebarButton = useRef<HTMLButtonElement>(null);
   const moveSidebarFocus = useRef(false);
@@ -526,6 +527,17 @@ export function NarrowMobileWorkbenchPage({
     setTerminalStatus(null);
   }, [active]);
 
+  const releaseComposerFocus = () => {
+    const editor = document.activeElement;
+    if (
+      editor instanceof HTMLTextAreaElement &&
+      editor.classList.contains("mobile-agent-composer-input") &&
+      mobileLayout.pageRef.current?.contains(editor)
+    ) {
+      editor.blur();
+    }
+  };
+
   const openSession = (session: AgentSessionRecord) => {
     mobileLayout.closeDrawer();
     setActionsOpen(false);
@@ -535,12 +547,7 @@ export function NarrowMobileWorkbenchPage({
     setSelectedSessionId(session.id);
     onSwitchSession(session.id);
     setView("session");
-    if (
-      document.activeElement instanceof HTMLElement &&
-      document.activeElement.classList.contains("mobile-agent-composer-input")
-    ) {
-      document.activeElement.blur();
-    }
+    releaseComposerFocus();
   };
 
   const navigate = (destination: MobileWorkbenchView) => {
@@ -559,6 +566,8 @@ export function NarrowMobileWorkbenchPage({
       getStatusLabel={getMobileSessionStateLabel}
       isLoading={isLoading}
       syncError={sessionGroupsSyncError}
+      search={sessionSearch}
+      onSearchChange={setSessionSearch}
       onSelectSession={openSession}
       sessions={sessionPickerSortedSessions}
       sessionGroups={sessionGroups}
@@ -896,6 +905,13 @@ export function NarrowMobileWorkbenchPage({
                                 writable &&
                                 !terminalInput.draft.delivery
                               }
+                              onMobileTerminalTouch={() => {
+                                // Some mobile browsers keep the editor focused
+                                // after dismissing the system keyboard.
+                                if (!mobileLayout.keyboardOpen) {
+                                  releaseComposerFocus();
+                                }
+                              }}
                               onMobileMouseInput={(input, pressesButton) => {
                                 const id = activeSession.id;
                                 terminalInput.sendPointer(
@@ -942,6 +958,14 @@ export function NarrowMobileWorkbenchPage({
                             )}
                           </div>
                         )}
+                        {touchError && touchError.sessionId === sessionId && (
+                          <p
+                            className="phone-terminal-shortcut-error phone-terminal-touch-error"
+                            role="alert"
+                          >
+                            {touchError.message}
+                          </p>
+                        )}
                       </div>
                     </section>
                     <div className="mobile-terminal-controls">
@@ -958,9 +982,6 @@ export function NarrowMobileWorkbenchPage({
                         >
                           当前终端暂不可写
                         </p>
-                      )}
-                      {touchError && touchError.sessionId === sessionId && (
-                        <p className="phone-terminal-shortcut-error" role="alert">{touchError.message}</p>
                       )}
                       {active && activeSession && (
                         <MobileTerminalToolbar

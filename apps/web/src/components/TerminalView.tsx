@@ -466,8 +466,12 @@ export const TerminalView = memo(function TerminalView({
     term.loadAddon(fitAddon);
     term.loadAddon(webLinksAddon);
     applyPreviewLayout();
-    const activeElementBeforeOpen = document.activeElement;
     term.open(stage);
+    initializeMobileTerminalCursor({
+      inputEnabled: inputEnabledRef.current,
+      mobileTouchMode,
+      terminal: term,
+    });
     const inputModeRestoreSequence = getTerminalInputModeRestoreSequence({
       restoreBracketedPaste: restoreBracketedPasteMode,
     });
@@ -475,18 +479,6 @@ export const TerminalView = memo(function TerminalView({
       // Replay drops historical mode toggles. OpenCode still expects paste to
       // arrive as one event so a clipboard newline cannot submit the prompt.
       term.write(inputModeRestoreSequence);
-    }
-    if (
-      initializeMobileTerminalCursor({
-        inputEnabled: inputEnabledRef.current,
-        mobileTouchMode,
-        terminal: term,
-      }) &&
-      activeElementBeforeOpen instanceof HTMLElement &&
-      activeElementBeforeOpen !== document.body &&
-      activeElementBeforeOpen.isConnected
-    ) {
-      activeElementBeforeOpen.focus({ preventScroll: true });
     }
     container.__xterm = term;
 

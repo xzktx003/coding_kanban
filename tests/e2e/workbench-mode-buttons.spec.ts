@@ -1,6 +1,47 @@
 import { expect, test } from "@playwright/test";
 import { installSessionUxFixture } from "./session-ux-fixture";
 
+test("browser tab titles follow the mode in each tab", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(90_000);
+  const otherTab = await context.newPage();
+  await installSessionUxFixture(page, 0);
+  await installSessionUxFixture(otherTab, 0);
+  await Promise.all([
+    page.goto("/?mode=session"),
+    otherTab.goto("/?mode=terminal"),
+  ]);
+  await expect(page.locator(".workbench-shell")).toHaveAttribute(
+    "data-mode", "session",
+  );
+  await expect(otherTab.locator(".workbench-shell")).toHaveAttribute(
+    "data-mode", "terminal",
+  );
+
+  const sessionTitle = "会话 · Agent Orchestrator";
+  const terminalTitle = "终端 · Agent Orchestrator";
+  await expect(page).toHaveTitle(sessionTitle);
+  await expect(otherTab).toHaveTitle(terminalTitle);
+
+  await otherTab
+    .getByRole("group", { name: "工作模式", exact: true })
+    .getByRole("button", { name: "会话", exact: true })
+    .click();
+  await expect(otherTab).toHaveTitle(sessionTitle);
+  await page
+    .getByRole("group", { name: "工作模式", exact: true })
+    .getByRole("button", { name: "终端", exact: true })
+    .click();
+  await expect(page).toHaveTitle(terminalTitle);
+  await expect(otherTab).toHaveTitle(sessionTitle);
+
+  await Promise.all([page.reload(), otherTab.reload()]);
+  await expect(page).toHaveTitle(terminalTitle);
+  await expect(otherTab).toHaveTitle(sessionTitle);
+});
+
 test("only session and terminal are visible and preserve focus and drafts across widths", async ({
   page,
 }) => {

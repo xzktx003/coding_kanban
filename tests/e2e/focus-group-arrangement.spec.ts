@@ -6,7 +6,6 @@ declare const process: {
 };
 
 const backendBaseUrl = process.env.PLAYWRIGHT_BACKEND_URL ?? "";
-const SESSION_GROUPS_KEY = "coding-kanban-session-groups-v1";
 
 test.use({ ignoreHTTPSErrors: true });
 test.setTimeout(120_000);
@@ -50,21 +49,19 @@ test("group arrangement reorders by dragging titles and renames the page", async
     const secondId = await launchShell(request, secondName);
     ownedSessionIds.push(secondId);
 
-    await page.addInitScript(
-      ([key, group, first, second]) => {
-        window.localStorage.setItem(
-          key,
-          JSON.stringify({
-            groups: [{ id: "group-drag", name: group }],
-            assignments: {
-              [`session:${first}`]: "group-drag",
-              [`session:${second}`]: "group-drag",
-            },
-            collapsedGroupIds: [],
-          }),
-        );
-      },
-      [SESSION_GROUPS_KEY, groupName, firstId, secondId] as const,
+    await page.route("**/api/session-groups", (route) =>
+      route.fulfill({
+        json: {
+          initialized: true,
+          revision: 1,
+          groups: [{ id: "group-drag", name: groupName }],
+          assignments: {
+            [`session:${firstId}`]: "group-drag",
+            [`session:${secondId}`]: "group-drag",
+          },
+          collapsedGroupIds: [],
+        },
+      }),
     );
 
     await page.goto("/");
@@ -83,6 +80,7 @@ test("group arrangement reorders by dragging titles and renames the page", async
     await expect(arrangement).toBeVisible();
     await arrangement.dispatchEvent("mousedown");
     await arrangement.click();
+    await page.getByRole("menuitemradio", { name: /^左中右三屏/ }).click();
 
     await expect(pageTab.locator(".focus-page-tab-name")).toHaveText(groupName);
     // The badge is layout capacity, while this group contains two terminals.

@@ -83,6 +83,12 @@ describe("mobile terminal controls", () => {
     );
   });
 
+  it("delivers a single TUI key as exactly one literal frame", () => {
+    assert.deepEqual(buildMobileComposerInputFrames("q", "key"), ["q"]);
+    assert.deepEqual(buildMobileComposerInputFrames("?", "key"), ["?"]);
+    assert.throws(() => buildMobileComposerInputFrames("q\n", "key"));
+  });
+
   it("sends explicit Ctrl and Alt letter chords and rejects other input", () => {
     assert.equal(getMobileTerminalLetterChord("Ctrl", "c"), "\x03");
     assert.equal(getMobileTerminalLetterChord("Alt", "x"), "\x1bx");

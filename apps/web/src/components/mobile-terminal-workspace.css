@@ -283,7 +283,7 @@ html.mobile-terminal-route body {
 
 .phone-terminal-header > .phone-terminal-icon,
 .phone-terminal-sidebar .phone-terminal-panel-header > .phone-terminal-icon,
-.phone-terminal-input-row > .phone-terminal-icon {
+.phone-terminal-input-row > :is(.phone-terminal-icon, .phone-terminal-send-key) {
   border-color: var(--phone-control-border);
   background: var(--phone-raised);
   color: var(--phone-text);
@@ -338,6 +338,7 @@ html.mobile-terminal-route body {
 
 .phone-terminal-content .mobile-terminal-frame {
   flex: 1;
+  position: relative;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -442,12 +443,6 @@ html.mobile-terminal-route body {
   padding-bottom: 5px;
 }
 
-@container phone-terminal-main (max-height: 260px) {
-  .phone-terminal-content .mobile-terminal-frame {
-    padding-block-start: 0;
-  }
-}
-
 .phone-terminal-input-row {
   display: flex;
   align-items: end;
@@ -473,8 +468,24 @@ html.mobile-terminal-route body {
   line-height: 22px;
 }
 
+@container phone-terminal-main (max-height: 260px) {
+  .phone-terminal-content .mobile-terminal-frame {
+    padding-block-start: 0;
+  }
+
+  .phone-terminal-input-row .mobile-agent-composer-input {
+    max-height: 44px;
+    overflow-y: auto;
+  }
+}
+
 .phone-terminal-input-row .mobile-agent-composer-input::placeholder {
   color: var(--phone-muted);
+}
+
+.phone-terminal-send-key {
+  flex: none;
+  white-space: nowrap;
 }
 
 .phone-terminal-send {
@@ -532,6 +543,19 @@ html.mobile-terminal-route body {
   padding: 4px 10px;
   color: var(--phone-warning);
   font-size: 13px;
+}
+
+.phone-terminal-touch-error {
+  position: absolute;
+  z-index: 7;
+  inset-block-start: 8px;
+  inset-inline: 8px;
+  width: fit-content;
+  margin-inline: auto;
+  border: 1px solid var(--phone-control-border);
+  border-radius: 8px;
+  background: var(--phone-panel);
+  pointer-events: none;
 }
 
 .phone-terminal-dialog {

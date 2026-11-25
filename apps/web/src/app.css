@@ -3391,6 +3391,7 @@ select optgroup {
   scroll-behavior: auto;
 }
 
+.focus-terminal-layout--group.focus-terminal-layout--single,
 .focus-terminal-layout--group.focus-terminal-layout--dual,
 .focus-terminal-layout--group.focus-terminal-layout--triple {
   grid-template-rows: none;

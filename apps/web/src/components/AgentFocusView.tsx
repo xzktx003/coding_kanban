@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -127,13 +128,39 @@ const stateLabels: Record<string, string> = {
 };
 
 const DEFAULT_TERMINAL_MONITOR_SLOT_ID = "terminal-monitor-slot-1";
-const DEFAULT_GROUP_TERMINAL_LAYOUT_MODE: TerminalMonitorLayoutMode = "triple";
 const FOCUS_HEADER_COLLAPSED_STORAGE_KEY = "focus-header-collapsed";
 const FOCUS_SIDEBAR_COLLAPSED_STORAGE_KEY = "focus-sidebar-collapsed";
 const TERMINAL_MONITOR_DRAG_MIME =
   "application/x-coding-kanban-terminal-session";
 const FOCUS_SIDEBAR_SCROLL_THRESHOLD = 4;
 const DEFAULT_CODEX_IMAGE_MESSAGE = "请查看这张图片并根据图片内容回答。";
+
+function scrollGroupSessionIntoView(
+  layout: HTMLDivElement | null,
+  sessionId: string,
+  behavior: ScrollBehavior,
+): void {
+  if (!layout?.clientHeight) return;
+  const pane = Array.from(
+    layout.querySelectorAll<HTMLElement>("[data-terminal-pane-session]"),
+  ).find((element) => element.dataset.terminalPaneSession === sessionId);
+  if (!pane) return;
+
+  const layoutRect = layout.getBoundingClientRect();
+  const paneRect = pane.getBoundingClientRect();
+  if (paneRect.top >= layoutRect.top && paneRect.bottom <= layoutRect.bottom) {
+    return;
+  }
+
+  const paneTop = layout.scrollTop + paneRect.top - layoutRect.top;
+  const centeredTop =
+    paneTop - Math.max(0, (layout.clientHeight - paneRect.height) / 2);
+  const maxScrollTop = Math.max(0, layout.scrollHeight - layout.clientHeight);
+  layout.scrollTo({
+    behavior,
+    top: Math.max(0, Math.min(maxScrollTop, centeredTop)),
+  });
+}
 
 function canSendImageToSession(
   session: Pick<
@@ -847,6 +874,28 @@ export function AgentFocusView({
     onActiveTerminalSessionChange?.(activeSlotSessionId);
   }, [activeSlotSessionId, onActiveTerminalSessionChange]);
 
+  useLayoutEffect(() => {
+    if (
+      workbenchActive &&
+      groupArrangementEnabled &&
+      terminalLayoutMode === "single" &&
+      activeSlotSessionId
+    ) {
+      scrollGroupSessionIntoView(
+        terminalLayoutScrollElementRef.current,
+        activeSlotSessionId,
+        "auto",
+      );
+    }
+  }, [
+    activeSlotSessionId,
+    displayedActiveSlotId,
+    groupArrangementEnabled,
+    terminalLayoutMode,
+    terminalMonitorPages.activePageId,
+    workbenchActive,
+  ]);
+
   useEffect(() => {
     if (terminalArrangementMode !== "group") {
       return;
@@ -861,15 +910,11 @@ export function AgentFocusView({
     if (resolvedActiveGroupSessionId !== activeGroupSessionId) {
       setActiveGroupSessionId(resolvedActiveGroupSessionId);
     }
-    if (terminalLayoutMode === "single") {
-      setTerminalLayoutMode(DEFAULT_GROUP_TERMINAL_LAYOUT_MODE);
-    }
   }, [
     activeGroupSessionId,
     resolvedActiveGroupSessionId,
     selectedArrangementGroup,
     terminalArrangementMode,
-    terminalLayoutMode,
   ]);
 
   useEffect(() => {
@@ -1039,46 +1084,22 @@ export function AgentFocusView({
 
     if (groupArrangementEnabled) {
       setActiveGroupSessionId(slot.sessionId);
+      if (
+        terminalLayoutMode === "single" &&
+        slot.sessionId === activeSlotSessionId
+      ) {
+        scrollGroupSessionIntoView(
+          terminalLayoutScrollElementRef.current,
+          slot.sessionId,
+          "auto",
+        );
+      }
     } else {
       setActiveSlotId(slot.id);
     }
     if (syncActiveTerminalWithFocus && slot.sessionId !== focusedSession.id) {
       onSwitchFocus(slot.sessionId);
     }
-  }
-
-  function scrollGroupSessionIntoView(sessionId: string) {
-    requestAnimationFrame(() => {
-      const layout = terminalLayoutScrollElementRef.current;
-      const pane = Array.from(
-        layout?.querySelectorAll<HTMLElement>("[data-terminal-pane-session]") ??
-          [],
-      ).find((element) => element.dataset.terminalPaneSession === sessionId);
-      if (!layout || !pane) {
-        return;
-      }
-
-      const layoutRect = layout.getBoundingClientRect();
-      const paneRect = pane.getBoundingClientRect();
-      if (
-        paneRect.top >= layoutRect.top &&
-        paneRect.bottom <= layoutRect.bottom
-      ) {
-        return;
-      }
-
-      const paneTop = layout.scrollTop + paneRect.top - layoutRect.top;
-      const centeredTop =
-        paneTop - Math.max(0, (layout.clientHeight - paneRect.height) / 2);
-      const maxScrollTop = Math.max(
-        0,
-        layout.scrollHeight - layout.clientHeight,
-      );
-      layout.scrollTo({
-        behavior: "smooth",
-        top: Math.max(0, Math.min(maxScrollTop, centeredTop)),
-      });
-    });
   }
 
   function handlePanePointerDownCapture(
@@ -1162,7 +1183,15 @@ export function AgentFocusView({
       }
 
       activateSlot(existingSlot);
-      scrollGroupSessionIntoView(sessionId);
+      if (terminalLayoutMode !== "single") {
+        requestAnimationFrame(() => {
+          scrollGroupSessionIntoView(
+            terminalLayoutScrollElementRef.current,
+            sessionId,
+            "smooth",
+          );
+        });
+      }
       return;
     }
 
@@ -1605,10 +1634,6 @@ export function AgentFocusView({
   }
 
   function handleLayoutModeChange(mode: TerminalMonitorLayoutMode) {
-    if (groupArrangementEnabled && mode === "single") {
-      return;
-    }
-
     setTerminalLayoutMode(mode);
     setRestorableTerminalMonitorLayout(null);
     setClosedSlotIds(new Set());
@@ -1860,9 +1885,6 @@ export function AgentFocusView({
         group.sessions[0]?.id ??
         null,
     );
-    if (terminalLayoutMode === "single") {
-      setTerminalLayoutMode(DEFAULT_GROUP_TERMINAL_LAYOUT_MODE);
-    }
     setClosedSlotIds(new Set());
   }
 
@@ -2216,10 +2238,6 @@ export function AgentFocusView({
                               key={option.mode}
                               aria-checked={terminalLayoutMode === option.mode}
                               className={`focus-layout-option${terminalLayoutMode === option.mode ? " focus-layout-option--active" : ""}`}
-                              disabled={
-                                groupArrangementEnabled &&
-                                option.mode === "single"
-                              }
                               onMouseDown={(event) => event.preventDefault()}
                               onClick={() =>
                                 handleLayoutModeChange(option.mode)

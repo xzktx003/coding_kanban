@@ -27,7 +27,9 @@ export function MobileSessionSwitcher({
   actions,
   getStatusLabel,
   isLoading,
+  onSearchChange,
   onSelectSession,
+  search,
   sessions,
   sessionGroups,
   syncError,
@@ -36,12 +38,13 @@ export function MobileSessionSwitcher({
   actions?: MobileSessionGroupActions;
   getStatusLabel: (session: AgentSessionRecord) => string;
   isLoading?: boolean;
+  onSearchChange: (search: string) => void;
   onSelectSession: (session: AgentSessionRecord) => void;
+  search: string;
   sessions: AgentSessionRecord[];
   sessionGroups: SessionGroupState;
   syncError?: string | null;
 }) {
-  const [search, setSearch] = useState("");
   const [editor, setEditor] = useState<GroupEditor | null>(null);
   const [error, setError] = useState("");
   const createButton = useRef<HTMLButtonElement>(null);
@@ -88,7 +91,7 @@ export function MobileSessionSwitcher({
           <Search size={16} aria-hidden />
           <input
             aria-label="搜索终端会话"
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => onSearchChange(event.target.value)}
             placeholder="搜索会话"
             type="search"
             value={search}
@@ -131,7 +134,7 @@ export function MobileSessionSwitcher({
                 );
                 const issue = actions.saveName(name, editor.group?.id);
                 if (issue) return setError(issue);
-                if (!editor.group) setSearch("");
+                if (!editor.group) onSearchChange("");
                 closeEditor();
               }}
             >

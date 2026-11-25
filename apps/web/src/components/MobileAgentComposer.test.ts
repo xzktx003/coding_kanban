@@ -35,6 +35,13 @@ describe("MobileAgentComposer", () => {
     assert.doesNotMatch(markup, /粘贴/);
   });
 
+  it("offers direct single-key input alongside ordinary send for one printable key", () => {
+    const markup = render({ ...emptyInput, draft: { text: "q" } });
+    assert.match(markup, /aria-label="发送单键"[^>]*type="button">按键<\/button>/);
+    assert.match(markup, />发送<\/button>/);
+    assert.doesNotMatch(render({ ...emptyInput, draft: { text: "pwd" } }), /发送单键/);
+  });
+
   it("keeps a draft with uncertain delivery locked until its receipt is checked", () => {
     const markup = render({
       ...emptyInput,

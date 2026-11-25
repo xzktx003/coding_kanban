@@ -26,16 +26,26 @@ import { startThemeStorageSync } from "../session-mode/stores/settings/useThemeS
 import "../workbench.css";
 import { recordWorkbenchCrash } from "../session-mode/services/workbenchCrashDiagnostic";
 
-const TerminalApp = lazy(() => import("../App"));
+const loadTerminalApp = () => import("../App");
+const TerminalApp = lazy(loadTerminalApp);
 const SessionApp = lazy(loadSessionWorkbench);
 const CodexApp = lazy(() => import("../codex-mode/CodexWorkbench"));
 const ChatgptApp = lazy(() => import("../chatgpt-mode/ChatgptModeApp"));
+
+const appTitle = "Agent Orchestrator";
+const workbenchTitles: Record<WorkbenchMode, string> = {
+  session: `会话 · ${appTitle}`,
+  terminal: `终端 · ${appTitle}`,
+  codex: appTitle,
+  chatgpt: appTitle,
+};
 
 export class WorkbenchBoundary extends Component<
   {
     children: ReactNode;
     modeName: string;
-    onTerminal: () => void;
+    onSwitchMode: () => void;
+    switchModeLabel?: string;
     reloadPage?: () => void;
   },
   { failed: boolean; errorMessage: string; componentStack: string }
@@ -76,7 +86,9 @@ export class WorkbenchBoundary extends Component<
               重试{this.props.modeName}界面
             </button>
           )}
-          <button onClick={this.props.onTerminal}>切换到终端模式</button>
+          <button onClick={this.props.onSwitchMode}>
+            {this.props.switchModeLabel ?? "切换到终端模式"}
+          </button>
           <button
             onClick={() => {
               // React.lazy caches import rejection; clearing boundary state cannot
@@ -93,6 +105,30 @@ export class WorkbenchBoundary extends Component<
   }
 }
 
+function TerminalWorkbenchLoading({ onSession }: { onSession: () => void }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), 10_000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  return (
+    <div className="workbench-state">
+      <div role="status">
+        {slow ? "终端工作台加载时间较长" : "正在加载终端工作台…"}
+      </div>
+      {slow && (
+        <button type="button" onClick={() => window.location.reload()}>
+          重新加载界面
+        </button>
+      )}
+      <button type="button" onClick={onSession}>
+        切换到会话模式
+      </button>
+    </div>
+  );
+}
+
 export function WorkbenchShell() {
   const [mode, setMode] = useState<WorkbenchMode>(readWorkbenchMode);
   const [terminalVisited, setTerminalVisited] = useState(mode === "terminal");
@@ -101,6 +137,9 @@ export function WorkbenchShell() {
   const [chatgptVisited, setChatgptVisited] = useState(mode === "chatgpt");
   const restoreModeFocus = useRef(false);
   useEffect(startThemeStorageSync, []);
+  useEffect(() => {
+    document.title = workbenchTitles[mode];
+  }, [mode]);
   useEffect(() => {
     if (!restoreModeFocus.current) return;
     if (mode !== "session" && mode !== "terminal") {
@@ -166,23 +205,32 @@ export function WorkbenchShell() {
         })
         .catch(() => undefined);
     };
-    if (typeof idleWindow.requestIdleCallback === "function") {
-      const idle = idleWindow.requestIdleCallback(preload, { timeout: 1200 });
-      return () => {
-        canceled = true;
-        idleWindow.cancelIdleCallback?.(idle);
-      };
-    }
-    const timer = window.setTimeout(preload, 500);
+    let cancelPreload: (() => void) | undefined;
+    const schedulePreload = () => {
+      if (canceled) return;
+      if (typeof idleWindow.requestIdleCallback === "function") {
+        const idle = idleWindow.requestIdleCallback(preload, { timeout: 1200 });
+        cancelPreload = () => idleWindow.cancelIdleCallback?.(idle);
+      } else {
+        const timer = window.setTimeout(preload, 500);
+        cancelPreload = () => window.clearTimeout(timer);
+      }
+    };
+    // Give the terminal entry and its dependencies the first use of the link.
+    if (mode === "terminal")
+      void loadTerminalApp().then(schedulePreload, () => undefined);
+    else schedulePreload();
     return () => {
       canceled = true;
-      window.clearTimeout(timer);
+      cancelPreload?.();
     };
   }, [mode, sessionVisited]);
   function select(next: WorkbenchMode) {
     restoreModeFocus.current =
       next !== mode &&
-      Boolean(document.activeElement?.closest(".workbench-mode-switch"));
+      Boolean(
+        document.activeElement?.closest(".workbench-mode-switch, .workbench-state"),
+      );
     setMode(next);
     window.dispatchEvent(
       new CustomEvent("workbench-mode-changed", { detail: next }),
@@ -214,28 +262,32 @@ export function WorkbenchShell() {
         inert={mode !== "terminal"}
       >
         {terminalVisited && (
-          <Suspense
-            fallback={
-              <div className="workbench-state" role="status">
-                正在加载终端工作台…
-              </div>
-            }
+          <WorkbenchBoundary
+            modeName="终端"
+            onSwitchMode={() => select("session")}
+            switchModeLabel="切换到会话模式"
           >
-            <TerminalApp
-              active={mode === "terminal"}
-              embedded
-              onWorkbenchModeChange={select}
-              navigation={
-                <div className="workbench-header">
-                  <div className="workbench-brand">
-                    <img src="/houmo-logo.png" alt="Houmo" />
-                    <span>Coding Kanban</span>
-                  </div>
-                  <WorkbenchModeSwitch mode="terminal" onChange={select} />
-                </div>
+            <Suspense
+              fallback={
+                <TerminalWorkbenchLoading onSession={() => select("session")} />
               }
-            />
-          </Suspense>
+            >
+              <TerminalApp
+                active={mode === "terminal"}
+                embedded
+                onWorkbenchModeChange={select}
+                navigation={
+                  <div className="workbench-header">
+                    <div className="workbench-brand">
+                      <img src="/houmo-logo.png" alt="Houmo" />
+                      <span>Coding Kanban</span>
+                    </div>
+                    <WorkbenchModeSwitch mode="terminal" onChange={select} />
+                  </div>
+                }
+              />
+            </Suspense>
+          </WorkbenchBoundary>
         )}
       </div>
       {sessionVisited && (
@@ -247,7 +299,7 @@ export function WorkbenchShell() {
           >
             <WorkbenchBoundary
               modeName="会话"
-              onTerminal={() => select("terminal")}
+              onSwitchMode={() => select("terminal")}
             >
               <Suspense
                 fallback={
@@ -273,7 +325,7 @@ export function WorkbenchShell() {
         >
           <WorkbenchBoundary
             modeName="Codex"
-            onTerminal={() => select("terminal")}
+            onSwitchMode={() => select("terminal")}
           >
             <Suspense
               fallback={
@@ -298,7 +350,7 @@ export function WorkbenchShell() {
         >
           <WorkbenchBoundary
             modeName="ChatGPT"
-            onTerminal={() => select("terminal")}
+            onSwitchMode={() => select("terminal")}
           >
             <Suspense
               fallback={

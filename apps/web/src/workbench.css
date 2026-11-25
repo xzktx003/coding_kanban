@@ -123,6 +123,9 @@ body:has(.workbench-shell) {
   color: #f4f1ea;
   cursor: pointer;
 }
+.workbench-terminal .workbench-state button {
+  min-height: 44px;
+}
 @media (max-width: 640px) {
   .workbench-header {
     gap: 12px;

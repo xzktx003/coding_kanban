@@ -98,6 +98,7 @@ interface TerminalViewProps {
   mobileCopyMode?: boolean;
   mobileTmuxTouch?: boolean;
   onMobileMouseInput?: (input: TerminalPointerInput, pressesButton: boolean) => void;
+  onMobileTerminalTouch?: () => void;
   mobileReadingOffsets?: Map<string, number>;
   onEndMobileCopy?: () => void;
   onConnectionPhaseChange?: (phase: TerminalConnectionPhase, retry: () => void) => void;
@@ -165,6 +166,7 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
   mobileReadingOffsets,
   mobileTmuxTouch = false,
   onMobileMouseInput,
+  onMobileTerminalTouch,
   onEndMobileCopy,
   onConnectionPhaseChange,
   fontSize,
@@ -206,10 +208,18 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
   const [hasMobileSelection, setHasMobileSelection] = useState(false);
   const [mobileCopyError, setMobileCopyError] = useState(false);
   const mobileCopyModeRef = useRef(mobileCopyMode);
-  const mobileMouseRef = useRef({ enabled: mobileTmuxTouch, send: onMobileMouseInput });
+  const mobileTouchRef = useRef({
+    tmuxEnabled: mobileTmuxTouch,
+    sendMouse: onMobileMouseInput,
+    onTerminalTouch: onMobileTerminalTouch,
+  });
   useLayoutEffect(() => {
-    mobileMouseRef.current = { enabled: mobileTmuxTouch, send: onMobileMouseInput };
-  }, [mobileTmuxTouch, onMobileMouseInput]);
+    mobileTouchRef.current = {
+      tmuxEnabled: mobileTmuxTouch,
+      sendMouse: onMobileMouseInput,
+      onTerminalTouch: onMobileTerminalTouch,
+    };
+  }, [mobileTmuxTouch, onMobileMouseInput, onMobileTerminalTouch]);
   const selectionStart = useRef<number | null>(null);
   useLayoutEffect(() => {
     onConnectionPhaseChange?.(connectionPhase, () => retryConnectionRef.current?.());
@@ -534,12 +544,19 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
     term.loadAddon(fitAddon);
     term.loadAddon(webLinksAddon);
     applyPreviewLayout();
-    const activeElementBeforeOpen = document.activeElement;
     term.open(stage);
     if (mobileTouchMode && !inputEnabledRef.current && term.textarea) {
-      // The visible mobile composer owns keyboard input.
+      // The composer owns input. Keep the xterm helper out of focus even when
+      // xterm is rebuilt while the phone is handling a touch gesture.
       term.textarea.tabIndex = -1;
+      term.textarea.disabled = true;
+      term.textarea.inputMode = "none";
     }
+    initializeMobileTerminalCursor({
+      inputEnabled: inputEnabledRef.current,
+      mobileTouchMode,
+      terminal: term,
+    });
     const inputModeRestoreSequence = getTerminalInputModeRestoreSequence({
       restoreBracketedPaste: restoreBracketedPasteMode,
     });
@@ -547,18 +564,6 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
       // Replay drops historical mode toggles. OpenCode still expects paste to
       // arrive as one event so a clipboard newline cannot submit the prompt.
       term.write(inputModeRestoreSequence);
-    }
-    if (
-      initializeMobileTerminalCursor({
-        inputEnabled: inputEnabledRef.current,
-        mobileTouchMode,
-        terminal: term,
-      }) &&
-      activeElementBeforeOpen instanceof HTMLElement &&
-      activeElementBeforeOpen !== document.body &&
-      activeElementBeforeOpen.isConnected
-    ) {
-      activeElementBeforeOpen.focus({ preventScroll: true });
     }
     container.__xterm = term;
 
@@ -1849,7 +1854,7 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
       };
 
       const canSendMouse = () =>
-        mobileMouseRef.current.enabled &&
+        mobileTouchRef.current.tmuxEnabled &&
         terminalInputReadyRef.current &&
         term.buffer.active.viewportY === term.buffer.active.baseY;
 
@@ -1864,7 +1869,7 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
         input: string,
         pressesButton: boolean,
       ) =>
-        mobileMouseRef.current.send?.(
+        mobileTouchRef.current.sendMouse?.(
           { input, cols: grid.cols, rows: grid.rows },
           pressesButton,
         );
@@ -1872,6 +1877,7 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
       handleMobileTouchStart = (event) => {
         if (ignoreTouch(event.target)) return;
         preventTouch(event);
+        mobileTouchRef.current.onTerminalTouch?.();
         if (event.touches.length === 1) {
           const start = event.touches[0]!;
           const grid = canSendMouse() ? readScreenGrid() : null;
@@ -1977,18 +1983,21 @@ export const NarrowTerminalView = memo(function NarrowTerminalView({
       };
 
       handleMobileTouchEnd = (event) => {
+        const handledTouch = !ignoreTouch(event.target);
+        // End the browser gesture even in history mode or if the tmux grid
+        // changed during the swipe and we can no longer write mouse input.
+        if (handledTouch) preventTouch(event);
         const point = event.changedTouches[0];
         const grid = gesture?.grid;
         if (
           event.type === "touchend" &&
-          !ignoreTouch(event.target) &&
+          handledTouch &&
           event.touches.length === 0 &&
           gesture &&
           grid &&
           point?.identifier === gesture.start.identifier &&
           gridStillVisible(grid)
         ) {
-          preventTouch(event);
           if (gesture.drag) {
             const start = screenCell(gesture.start, grid);
             const input =

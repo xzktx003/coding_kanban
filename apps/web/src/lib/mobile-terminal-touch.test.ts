@@ -115,42 +115,34 @@ describe("mobile terminal touch helpers", () => {
     });
   });
 
-  it("initializes the xterm cursor without leaving the monitor focused", () => {
+  it("initializes a fresh mobile monitor cursor without focusing the textarea", () => {
     const calls: string[] = [];
     const terminal = {
       blur: () => calls.push("blur"),
       focus: () => calls.push("focus"),
+      write: (data: string) => calls.push(data),
     };
 
-    assert.equal(
-      initializeMobileTerminalCursor({
-        inputEnabled: false,
-        mobileTouchMode: true,
-        terminal,
-      }),
-      true,
-    );
-    assert.deepEqual(calls, ["focus", "blur"]);
+    initializeMobileTerminalCursor({
+      inputEnabled: false,
+      mobileTouchMode: true,
+      terminal,
+    });
+    assert.deepEqual(calls, ["\x1b[?1047l"]);
 
     calls.length = 0;
-    assert.equal(
-      initializeMobileTerminalCursor({
-        inputEnabled: false,
-        mobileTouchMode: false,
-        terminal,
-      }),
-      false,
-    );
+    initializeMobileTerminalCursor({
+      inputEnabled: false,
+      mobileTouchMode: false,
+      terminal,
+    });
     assert.deepEqual(calls, []);
 
-    assert.equal(
-      initializeMobileTerminalCursor({
-        inputEnabled: true,
-        mobileTouchMode: true,
-        terminal,
-      }),
-      false,
-    );
+    initializeMobileTerminalCursor({
+      inputEnabled: true,
+      mobileTouchMode: true,
+      terminal,
+    });
     assert.deepEqual(calls, []);
   });
 });

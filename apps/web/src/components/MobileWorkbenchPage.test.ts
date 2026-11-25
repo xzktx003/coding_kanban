@@ -42,6 +42,8 @@ describe("MobileWorkbenchPage", () => {
       createElement(MobileSessionSwitcher, {
         activeSession: sessions[0],
         getStatusLabel: getMobileSessionStateLabel,
+        search: "",
+        onSearchChange: () => {},
         sessions,
         sessionGroups: { groups: [], assignments: {}, collapsedGroupIds: [] },
         onSelectSession: () => {},
@@ -80,6 +82,8 @@ describe("MobileWorkbenchPage", () => {
       createElement(MobileSessionSwitcher, {
         activeSession: sessions[0],
         getStatusLabel: getMobileSessionStateLabel,
+        search: "",
+        onSearchChange: () => {},
         sessions,
         sessionGroups: {
           groups: [

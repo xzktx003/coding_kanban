@@ -2440,6 +2440,125 @@ test("monitor session switcher groups choices and marks occupied panes", async (
   );
 });
 
+test("a new grouped page supports a full-size single pane and restores its input target", async ({
+  page,
+}) => {
+  const groupedSessions = [1, 2, 3].map((index) =>
+    makeSession({
+      id: `single-group-${index}`,
+      displayName: `Single group ${index}`,
+    }),
+  );
+  const outsideSession = makeSession({
+    id: "single-group-outside",
+    displayName: "Outside the single group",
+  });
+  await page.route("**/api/**", (route) => route.fulfill({ json: {} }));
+  await mockSessions(page, [outsideSession, ...groupedSessions]);
+  await page.route("**/api/session-groups", (route) =>
+    route.fulfill({
+      json: {
+        initialized: true,
+        revision: 1,
+        groups: [{ id: "single-group", name: "单屏验证组" }],
+        assignments: Object.fromEntries(
+          groupedSessions.map(({ id }) => [`session:${id}`, "single-group"]),
+        ),
+        collapsedGroupIds: [],
+      },
+    }),
+  );
+
+  await page.goto("/?mode=terminal");
+  await page
+    .locator(".grid-card", { hasText: outsideSession.displayName })
+    .dblclick();
+  const layout = page.locator(".focus-terminal-layout");
+  const defaultPage = page.getByTestId("focus-page-tab-terminal-monitor-page-1");
+  const groupPage = page.getByTestId("focus-page-tab-terminal-monitor-page-2");
+  const single = page.getByRole("menuitemradio", { name: /^单屏/ });
+  const dual = page.getByRole("menuitemradio", { name: /^左右双屏/ });
+  const activePane = layout.locator('[data-active-terminal-pane="true"]');
+
+  await defaultPage.click();
+  await dual.click();
+  await page.getByTestId("focus-page-add").click();
+  await groupPage.click();
+  await page.getByRole("menuitemradio", { name: /^分组：单屏验证组/ }).click();
+
+  await expect(single).toBeEnabled();
+  await expect(single).toHaveAttribute("aria-checked", "true");
+  await expect(groupPage.locator(".focus-page-tab-count")).toHaveText("1");
+  await expect(layout).toHaveAttribute("data-terminal-arrangement", "group");
+  await expect(layout).toHaveClass(/\bfocus-terminal-layout--single\b/);
+  await expect(layout.locator("[data-terminal-pane-session]")).toHaveCount(3);
+  await expect(
+    layout.locator(`[data-terminal-pane-session="${outsideSession.id}"]`),
+  ).toHaveCount(0);
+  const panes = await layout
+    .locator("[data-terminal-pane-session]")
+    .evaluateAll((items) =>
+      items.map((item) => {
+        const { height, left, top, width } = item.getBoundingClientRect();
+        return { height, left, top, width };
+      }),
+    );
+  const layoutHeight = await layout.evaluate((element) => element.clientHeight);
+  for (const pane of panes) {
+    expect(pane.height).toBeCloseTo(layoutHeight, 0);
+    expect(pane.left).toBeCloseTo(panes[0].left, 0);
+    expect(pane.width).toBeCloseTo(panes[0].width, 0);
+  }
+  expect(panes[1].top).toBeGreaterThanOrEqual(panes[0].top + panes[0].height);
+
+  await groupPage.click();
+  await layout.hover();
+  await page.mouse.wheel(0, 160);
+  await expect
+    .poll(() => layout.evaluate(({ scrollTop }) => scrollTop))
+    .toBeGreaterThan(0);
+  await expect(activePane).toHaveAttribute(
+    "data-terminal-pane-session",
+    groupedSessions[0].id,
+  );
+
+  await page.getByTestId("focus-sidebar-collapse-toggle").click();
+  const target = groupedSessions[2];
+  await page
+    .getByRole("button", { name: `切换到会话 ${target.displayName}` })
+    .click();
+  await expect(activePane).toHaveAttribute(
+    "data-terminal-pane-session",
+    target.id,
+  );
+  await expect(activePane).toBeInViewport({ ratio: 0.98 });
+
+  await groupPage.click();
+  await dual.click();
+  await expect(layout).toHaveClass(/\bfocus-terminal-layout--dual\b/);
+  await single.click();
+  await expect(activePane).toBeInViewport({ ratio: 0.98 });
+
+  await defaultPage.click();
+  await expect(layout).toHaveAttribute("data-terminal-arrangement", "manual");
+  await expect(layout).toHaveClass(/\bfocus-terminal-layout--dual\b/);
+  await groupPage.click();
+  await expect(activePane).toHaveAttribute(
+    "data-terminal-pane-session",
+    target.id,
+  );
+
+  await page.reload();
+  await expect(groupPage).toHaveAttribute("aria-pressed", "true");
+  await expect(layout).toHaveClass(/\bfocus-terminal-layout--single\b/);
+  await expect(layout).toHaveAttribute("data-terminal-arrangement", "group");
+  await expect(activePane).toHaveAttribute(
+    "data-terminal-pane-session",
+    target.id,
+  );
+  await expect(activePane).toBeInViewport({ ratio: 0.98 });
+});
+
 test("group arrangement renders only one group and scrolls through overflow", async ({
   page,
 }) => {
@@ -2455,23 +2574,22 @@ test("group arrangement renders only one group and scrolls through overflow", as
   });
   const sessions = [...groupedSessions, outsideSession];
 
+  await page.route("**/api/**", (route) => route.fulfill({ json: {} }));
   await mockSessions(page, sessions);
+  await page.route("**/api/session-groups", (route) =>
+    route.fulfill({
+      json: {
+        initialized: true,
+        revision: 1,
+        groups: [{ id: "group-research", name: "研究" }],
+        assignments: Object.fromEntries(
+          groupedSessions.map(({ id }) => [`session:${id}`, "group-research"]),
+        ),
+        collapsedGroupIds: [],
+      },
+    }),
+  );
   await page.addInitScript(() => {
-    if (!localStorage.getItem("coding-kanban-session-groups-v1")) {
-      localStorage.setItem(
-        "coding-kanban-session-groups-v1",
-        JSON.stringify({
-          groups: [{ id: "group-research", name: "研究" }],
-          assignments: Object.fromEntries(
-            Array.from({ length: 6 }, (_, index) => [
-              `session:group-session-${index + 1}`,
-              "group-research",
-            ]),
-          ),
-          collapsedGroupIds: [],
-        }),
-      );
-    }
     if (!localStorage.getItem("terminal-monitor-workspace-v1")) {
       localStorage.setItem(
         "terminal-monitor-workspace-v1",
@@ -2494,10 +2612,18 @@ test("group arrangement renders only one group and scrolls through overflow", as
     })
     .dblclick();
 
-  await page
-    .locator('[data-testid^="focus-page-tab-"][aria-pressed="true"]')
-    .click();
+  const activePage = page.locator(
+    '[data-testid^="focus-page-tab-"][aria-pressed="true"]',
+  );
+  await activePage.click();
   await page.getByRole("menuitemradio", { name: /分组：研究/ }).click();
+  await expect(
+    page.getByRole("menuitemradio", { name: /分组：研究/ }),
+  ).toHaveAttribute("aria-checked", "true");
+  await expect(
+    page.getByRole("menuitemradio", { name: /^单屏/ }),
+  ).toBeEnabled();
+  await activePage.click();
 
   const layout = page.locator(
     '.focus-terminal-layout[data-terminal-arrangement="group"]',
@@ -2531,16 +2657,6 @@ test("group arrangement renders only one group and scrolls through overflow", as
     maxScrollTop: element.scrollHeight - element.clientHeight,
   }));
   expect(scrollState.scrollTop).toBeLessThan(scrollState.maxScrollTop);
-
-  await page
-    .locator('[data-testid^="focus-page-tab-"][aria-pressed="true"]')
-    .click();
-  await expect(
-    page.getByRole("menuitemradio", { name: /分组：研究/ }),
-  ).toHaveAttribute("aria-checked", "true");
-  await expect(
-    page.getByRole("menuitemradio", { name: /单屏/ }),
-  ).toBeDisabled();
 
   const firstPane = layout.locator(
     '[data-terminal-pane-session="group-session-1"]',
@@ -2632,13 +2748,21 @@ test("group arrangement renders only one group and scrolls through overflow", as
   await expect
     .poll(() =>
       page.evaluate(() => {
-        const raw = localStorage.getItem("terminal-monitor-workspace-v1");
+        const raw = localStorage.getItem("terminal-monitor-pages-v1");
         if (!raw) return null;
-        const state = JSON.parse(raw) as {
-          arrangementGroupId?: string | null;
-          arrangementMode?: string;
-          groupSessionOrderByGroupId?: Record<string, string[]>;
+        const { activePageId, pages } = JSON.parse(raw) as {
+          activePageId: string;
+          pages: Array<{
+            id: string;
+            state: {
+              arrangementGroupId: string | null;
+              arrangementMode: string;
+              groupSessionOrderByGroupId: Record<string, string[]>;
+            };
+          }>;
         };
+        const state = pages.find(({ id }) => id === activePageId)?.state;
+        if (!state) return null;
         return {
           arrangementGroupId: state.arrangementGroupId ?? null,
           arrangementMode: state.arrangementMode ?? null,

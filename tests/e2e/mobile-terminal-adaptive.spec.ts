@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "../../apps/server/node_modules/fastify/fastify.js";
 import { registerSessionGroupsRoutes } from "../../apps/server/src/routes/session-groups";
+import { DEFAULT_TERMINAL_OUTPUT_BACKPRESSURE_LIMITS } from "../../apps/web/src/lib/terminal-output-backpressure";
 
 const sessions = ["alpha", "beta"].map((id) => ({
   id,
@@ -465,6 +466,46 @@ test("keeps pending sends and persistent drafts bound to the selected terminal",
   await expect(field(page)).toHaveValue("");
 });
 
+test("keeps the mobile terminal search across drawer and docked sidebar transitions", async ({
+  page,
+}) => {
+  const { writes, sockets } = await mockTerminals(page);
+  await page.goto("/?view=mobile");
+  await expect(page.locator(".xterm-rows")).toContainText("alpha output line 99");
+  const connected = sockets.length;
+  const terminal = await page.locator(".xterm").elementHandle();
+  await field(page).fill("Alpha 的未发送草稿");
+  await openSessions(page).tap();
+  const search = picker(page).getByRole("searchbox", { name: "搜索终端会话" });
+  const checkFilter = async () => {
+    await expect(search).toHaveValue("Beta");
+    await expect(picker(page).getByRole("button", { name: /Shell Beta/ })).toBeVisible();
+    await expect(picker(page).getByRole("button", { name: /Shell Alpha/ })).toHaveCount(0);
+  };
+  await search.fill("Beta");
+  await checkFilter();
+
+  await page.setViewportSize({ width: 768, height: 850 });
+  const sidebar = page.getByRole("complementary", { name: "会话" });
+  await expect(sidebar).toBeVisible();
+  await checkFilter();
+  await sidebar.getByRole("button", { name: "收起会话列表" }).tap();
+  await expect(picker(page)).toHaveCount(0);
+  await openSessions(page).tap();
+  await checkFilter();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(sidebar).toHaveCount(0);
+  await openSessions(page).tap();
+  await checkFilter();
+  await page.getByRole("button", { name: "关闭会话列表" }).tap();
+  await expect(openSessions(page)).toBeFocused();
+  await expect(field(page)).toHaveValue("Alpha 的未发送草稿");
+  expect(await page.locator(".xterm").evaluate((node, before) => node === before, terminal)).toBe(true);
+  expect(sockets).toHaveLength(connected);
+  expect(writes).toEqual([]);
+});
+
 test("preserves IME composition, sends commands or paste exactly once, and keeps controls in the visible viewport", async ({
   page,
 }) => {
@@ -583,6 +624,47 @@ test("only retries a frame that the gateway explicitly rejected and persists an 
   await expect(field(page)).toHaveValue("");
 });
 
+test("single-key input only retries a confirmed rejection and preserves an uncertain receipt on reload", async ({
+  page,
+}) => {
+  const { writes } = await mockTerminals(page);
+  await page.route("**/api/agent-sessions/alpha/stdin", async (route) => {
+    const { input } = route.request().postDataJSON();
+    writes.push({ id: "alpha", input });
+    if (writes.length === 1) {
+      await route.fulfill({
+        status: 409,
+        headers: { "x-terminal-input-rejected": "1" },
+        json: { error: "PTY temporarily unavailable" },
+      });
+    } else if (writes.length === 2) {
+      await route.fulfill({ json: sessions[0] });
+    } else {
+      await route.abort("connectionclosed");
+    }
+  });
+  await page.goto("/?view=mobile");
+  const key = page.getByRole("button", { name: "发送单键", exact: true });
+  await field(page).fill("q");
+  await key.tap();
+  await expect(page.getByRole("alert")).toContainText("按键未发送");
+  await page.getByRole("button", { name: "重试发送" }).tap();
+  await expect(field(page)).toHaveValue("");
+
+  await field(page).fill("j");
+  await key.tap();
+  await expect(page.getByRole("alert")).toContainText("发送结果待确认");
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("发送结果待确认");
+  await expect(field(page)).toHaveValue("j");
+  await expect(key).toHaveCount(0);
+  expect(writes).toEqual([
+    { id: "alpha", input: "q" },
+    { id: "alpha", input: "q" },
+    { id: "alpha", input: "j" },
+  ]);
+});
+
 test("retains output and permits editing a draft while a terminal connection is down", async ({
   page,
 }) => {
@@ -614,7 +696,9 @@ test("retains output and permits editing a draft while a terminal connection is 
 
 test("follows output on demand and keeps the history anchor while the layout changes", async ({
   page,
+  browserName,
 }) => {
+  test.skip(browserName !== "chromium", "Requires native touch through CDP");
   const { sockets } = await mockTerminals(page);
   await page.goto("/?view=mobile");
   const rows = page.locator(".xterm-rows");
@@ -623,18 +707,28 @@ test("follows output on demand and keeps the history anchor while the layout cha
   await expect(bottom).toHaveCount(0);
   const firstLine = rows.locator(":scope > div").first();
   const liveAnchor = await firstLine.textContent();
-  await page.locator(".xterm-screen").evaluate((element) => {
-    const rect = element.getBoundingClientRect();
-    element.dispatchEvent(
-      new WheelEvent("wheel", {
-        deltaY: -360,
-        bubbles: true,
-        cancelable: true,
-        clientX: rect.left + 20,
-        clientY: rect.top + 20,
-      }),
-    );
-  });
+  const screen = (await page.locator(".xterm-screen").boundingBox())!;
+  const x = Math.round(screen.x + screen.width / 2);
+  const y = Math.round(screen.y + screen.height * 0.25);
+  const touch = await page.context().newCDPSession(page);
+  try {
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x, y }],
+    });
+    for (const offset of [30, 60, 90, 120, 150]) {
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x, y: y + offset }],
+      });
+    }
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+  } finally {
+    await touch.detach();
+  }
   await expect(bottom).toBeVisible();
   await expect(firstLine).not.toHaveText(liveAnchor!);
   const anchor = await firstLine.textContent();
@@ -673,9 +767,151 @@ test("follows output on demand and keeps the history anchor while the layout cha
       (await rows.locator(":scope > div").allTextContents()).slice(0, 8),
     )
     .toContain(anchor);
-  await bottom.click();
+  await bottom.tap();
   await expect(bottom).toHaveCount(0);
   await expect(rows).toContainText("appended while reading");
+});
+
+test("rebuilding the phone terminal during a swipe never focuses its hidden input", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "Requires native touch through CDP");
+  const tmuxSession = {
+    ...sessions[0],
+    transportRef: { tmuxSession: "fixture", runtimeId: "pty:fixture" },
+  };
+  const { sockets } = await mockTerminals(page, [tmuxSession]);
+  await page.addInitScript(() => {
+    document.addEventListener("focusin", ({ target }) => {
+      if (
+        target instanceof HTMLElement &&
+        target.matches(".xterm-helper-textarea")
+      ) {
+        document.body.dataset.terminalInputFocused = "true";
+      }
+    });
+  });
+  await page.goto("/?view=mobile&mode=terminal");
+  const rows = page.locator(".xterm-rows");
+  const body = page.locator("body");
+  await expect(rows).toContainText("alpha output line 99");
+  await expect(rows.locator(".xterm-cursor-underline")).toHaveCount(1);
+  await expect.soft(body).not.toHaveAttribute(
+    "data-terminal-input-focused",
+    "true",
+  );
+  await body.evaluate((element) =>
+    element.removeAttribute("data-terminal-input-focused"),
+  );
+
+  const screen = (await page.locator(".xterm-screen").boundingBox())!;
+  const composer = field(page);
+  const input = (await composer.boundingBox())!;
+  const x = Math.round(input.x + input.width / 2);
+  const y = Math.round(screen.y + screen.height * 0.7);
+  const touch = await page.context().newCDPSession(page);
+  try {
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x, y }],
+    });
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x, y: y + 32 }],
+    });
+    const socketCount = sockets.length;
+    sockets.at(-1)!.socket.send(
+      " ".repeat(DEFAULT_TERMINAL_OUTPUT_BACKPRESSURE_LIMITS.maxPendingChars + 1),
+    );
+    await expect.poll(() => sockets.length).toBeGreaterThan(socketCount);
+    await expect(rows).toContainText("alpha output line 99");
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x, y: Math.round(input.y + input.height / 2) }],
+    });
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+  } finally {
+    await touch.detach();
+  }
+  await expect.soft(body).not.toHaveAttribute(
+    "data-terminal-input-focused",
+    "true",
+  );
+  await expect(composer).not.toBeFocused();
+  await expect(rows.locator(".xterm-cursor-underline")).toHaveCount(1);
+  await composer.tap();
+  await expect(composer).toBeFocused();
+});
+
+test("a phone terminal swipe releases composer focus left behind by a closed keyboard", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "Requires native touch through CDP");
+  const tmuxSession = {
+    ...sessions[0],
+    transportRef: { tmuxSession: "fixture", runtimeId: "pty:fixture" },
+  };
+  const { writes } = await mockTerminals(page, [tmuxSession]);
+  await page.goto("/?view=mobile&mode=terminal");
+  await expect(page.locator(".xterm-rows")).toContainText("alpha output line 99");
+  const composer = field(page);
+  const phone = page.locator(".phone-terminal-page");
+  const touchMode = page.getByRole("button", { name: "通过触控操作 tmux" });
+  await expect(touchMode).toHaveAttribute("aria-pressed", "true");
+  await composer.tap();
+  await composer.fill("未发送的草稿");
+
+  const setKeyboardVisible = (visible: boolean) =>
+    page.evaluate((visible) => {
+      const viewport = window.visualViewport!;
+      Object.defineProperty(viewport, "height", {
+        configurable: true,
+        value: window.innerHeight - (visible ? 260 : 0),
+      });
+      viewport.dispatchEvent(new Event("resize"));
+    }, visible);
+  await setKeyboardVisible(true);
+  await expect(phone).toHaveAttribute("data-keyboard-open", "true");
+
+  const touch = await page.context().newCDPSession(page);
+  const swipe = async () => {
+    const screen = (await page.locator(".xterm-screen").boundingBox())!;
+    const x = Math.round(screen.x + screen.width / 2);
+    const y = Math.round(screen.y + screen.height / 3);
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x, y }],
+    });
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x, y: y + 65 }],
+    });
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+  };
+  try {
+    await swipe();
+    await expect(composer).toBeFocused();
+    await setKeyboardVisible(false);
+    await expect(phone).not.toHaveAttribute("data-keyboard-open", "true");
+    await expect(composer).toBeFocused();
+    await swipe();
+    await expect(composer).not.toBeFocused();
+  } finally {
+    await touch.detach();
+  }
+  await expect(composer).toHaveValue("未发送的草稿");
+  await expect(touchMode).toHaveAttribute("aria-pressed", "true");
+  expect(writes).toEqual([]);
+  await composer.tap();
+  await expect(composer).toBeFocused();
 });
 
 test("puts both terminal and composer beyond a reported hinge and supports empty drawers", async ({
@@ -828,4 +1064,51 @@ test("keeps multiple output rows and the send action above a short landscape key
   });
   await expect(sessionContext).toBeVisible();
   await expect(field(page)).toHaveValue("pwd");
+});
+
+test("a multiline draft leaves readable output above a short landscape keyboard", async ({
+  page,
+}, info) => {
+  const { writes, sockets } = await mockTerminals(page);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto("/?view=mobile");
+  await expect(page.locator(".xterm-rows")).toContainText("alpha output line 99");
+  const connected = sockets.length;
+  const text = ["待核对的第一行", "待核对的第二行", "待核对的第三行", "待核对的第四行"].join("\n");
+  const input = field(page);
+  const surface = page.locator(".mobile-terminal-surface");
+  await input.fill(text);
+  const normalHeight = (await input.boundingBox())!.height;
+  expect(normalHeight).toBeGreaterThan(66);
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", { configurable: true, get: () => 220 });
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(page.getByRole("toolbar", { name: "手机终端快捷键" })).toBeVisible();
+  await info.attach("short-keyboard-layout", {
+    body: JSON.stringify({
+      output: await surface.boundingBox(),
+      input: await input.boundingBox(),
+      send: await send(page).boundingBox(),
+    }),
+    contentType: "application/json",
+  });
+  await expect.poll(async () => (await surface.boundingBox())?.height ?? 0)
+    .toBeGreaterThanOrEqual(54);
+  const sendBox = (await send(page).boundingBox())!;
+  expect(sendBox.y + sendBox.height).toBeLessThanOrEqual(220);
+  expect(await input.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(text);
+
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Reflect.deleteProperty(viewport, "height");
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect.poll(async () => (await input.boundingBox())?.height ?? 0).toBe(normalHeight);
+  await expect(input).toHaveValue(text);
+  expect(sockets).toHaveLength(connected);
+  expect(writes).toEqual([]);
 });

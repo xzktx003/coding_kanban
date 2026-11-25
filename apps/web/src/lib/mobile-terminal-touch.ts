@@ -72,8 +72,7 @@ export interface MobileTerminalScrollState {
 }
 
 interface MobileTerminalCursorTarget {
-  blur: () => void;
-  focus: () => void;
+  write: (data: string) => void;
 }
 
 export function initializeMobileTerminalCursor({
@@ -84,17 +83,12 @@ export function initializeMobileTerminalCursor({
   inputEnabled: boolean;
   mobileTouchMode: boolean;
   terminal: MobileTerminalCursorTarget;
-}): boolean {
-  if (!mobileTouchMode || inputEnabled) {
-    return false;
-  }
+}): void {
+  if (!mobileTouchMode || inputEnabled) return;
 
-  // xterm does not render a cursor until it has been focused at least once.
-  // Mobile monitor mode forwards input outside xterm, so initialize it and
-  // immediately return to the inactive cursor without enabling direct stdin.
-  terminal.focus();
-  terminal.blur();
-  return true;
+  // A fresh xterm already uses the normal buffer. Resetting alternate-screen
+  // mode initializes its cursor renderer before replay without moving focus.
+  terminal.write("\x1b[?1047l");
 }
 
 export function getMobileTerminalCursorOptions(mobileTouchMode: boolean): {
