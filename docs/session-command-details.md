@@ -21,3 +21,25 @@ reader 使用有界增量 JSON token 选择器，非目标大正文不进入浏�
 最小验收：`ShellCommand.detail.test.tsx`、`CommandActionItem.details.test.tsx`、既有命令/活动组/可见性测试，运行层 `item-detail*.test.ts`，网关 `session-item-detail*.test.ts` 和 `session-mode.test.ts`，以及 `tests/e2e/session-command-details.spec.ts`。后者检查两个实际活动组调用链、四种动作、显式单次读取、ANSI、手机布局与手动重试；不是源码字符串扫描。真实原生持久化快照验收需另用隔离 HOME/CLI/data 和原生 reader，记录完整复制、无关正文裁剪、取消退出、JS 堆、backing storage 与 renderer RSS；合成持久化记录不冒充命令执行测试。
 
 浏览器回归使用局域网 HTTPS 地址，并设置 `PLAYWRIGHT_SKIP_WEBSERVER=1`、`PLAYWRIGHT_BASE_URL` 和 `PLAYWRIGHT_FRONTEND_PROTOCOL=https`。必须同时运行 [会话内存防回归约定](session-memory-contract.md) 中的真实 HTTP/EventSource、idle、恢复、审批与消息回归，保留原断言和预算。验收记录另见 [本次报告](designs/session-render-alignment/command-details-acceptance-20261014.md)。
+
+## 命令输出与聊天的滚动
+
+用滚轮、键盘或触屏翻阅输出时，只要内层还能沿该方向滚动，聊天就继续跟随后续回复。设置 `overscroll-behavior-y: contain` 或 `none` 的区域在边缘仍保留滚动。可传递的手势在到达边缘后交给聊天正文，正文仍可向上阅读并返回最新。
+
+对照官方扩展 `26.1117.41037` 的 `app-initial-83cfc9b74f22.js` 中 `Jdi` 和 `tfi`。隔离 Chromium 运行原滚动布局时，普通内层向上滚动和限制滚动传递的内层都保持跟随。倒序内层的偏移从 0 到 −56px 时，该版本把手势归给外层，追加 178px 正文后距底 178px。看板按倒序输出实际使用的负偏移范围判断归属。桌面鼠标、PageUp 和模拟手机触控均通过真实前端活动行、只读详情夹具和持续 EventSource 验收。 [浏览器回归](../tests/e2e/session-scroll-smoothness.spec.ts)
+
+## 展开活动组中的文件 Diff
+
+官方扩展 `26.1117.41037` 的 `timeline-activity-presentation-36431ad8bfff.js` 中，`KO` 在文件展开时按原会话和工具项读取详情。看板文件行沿用这项交互。点开已裁剪的文件时，发送原 `threadId`、`turnId`、`itemId` 和 `expectedType=fileChange`。返回后核对完整文件路径、操作类型和重命名目标，只把选中文件的补丁交给视图。保留了小 Diff 的文件可直接展开。
+
+收起文件或外层活动组、切走会话和运行身份失效会取消读取并释放详情。恢复展开状态后，由用户点击「加载详情」才会读取。预览按现有的 100,000 字符显示预算绘制原行号和差异。超过预算时可复制完整补丁。 [活动组浏览器回归](../tests/e2e/session-codex-activity-groups.spec.ts)
+
+## 展开 MCP 工具调用
+
+MCP 行沿用官方工具行的折叠交互。对照已安装的 `openai.chatgpt 26.1117.41037` 中 `mcp-tool-item-content-3fa131ccb65d.js` 的 `Ia`，原包将摘要展开与详情内容分开，显式展开时可调用 `onExpand`，并把原始结果放在独立弹窗。运行中且尚无结果的普通调用在看板显示活动名称与已有进度。 [官方工具呈现对照](designs/session-render-alignment/tools-progress.md)
+
+点开含裁剪标记的已结束调用时，使用同一只读接口和读取名额，传入原 `threadId`、`turnId`、`itemId` 及 `expectedType=mcpToolCall`。核对工具服务器与名称后，展示该次调用的参数、内容、结构化结果和原始输出入口。等待期间仍可查看已收到的有限参数和错误摘要。
+
+详情正文仅由展开的行持有。收起行、收起外层活动组、离开会话或切换运行身份时取消读取并释放结果。展开状态可以恢复，此时用「加载详情」重新读取。实时状态和 MCP 应用入口继续由原会话呈现。浏览器回归用隔离的原生 `EventSource` 夹具及固定身份的模拟详情响应，覆盖手机触控、桌面键盘、失败重试和重新打开。 [MCP 详情回归](../tests/e2e/session-mcp-tool-detail.spec.ts)
+
+2026-11-23 使用绑定 `0.0.0.0` 的隔离前端，以 LAN HTTPS 验收 MCP、混合活动组、命令详情、轮次摘要和活动动画。实际浏览器视口覆盖 390、740 和 1440 像素。HTTP 网关投影回归送入 100,669,814 字节，浏览器收到 6,178 个 SSE 数据字符，保留审批及最终回复。空闲回归覆盖默认保温、显式保温和关停保温，按自然回收记录 JS 堆与全部 renderer RSS。默认保温的 120 秒样本为 29.3 MiB 和 212.7 MiB，只读恢复样本为 59.7 MiB 和 324.1 MiB。本轮运行短时隔离验收，长期内存仍按独立的 30 分钟关卡衡量。 [内存验收方法](session-memory-contract.md)

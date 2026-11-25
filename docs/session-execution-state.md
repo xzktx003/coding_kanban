@@ -10,6 +10,8 @@
 
 `POST /api/session/codex/activity` 只接受 threadId。`apps/server/src/routes/session-codex-activity.ts` 从当前运行层依次只读 metadata 和 turns/list(limit:1,desc,notLoaded)，返回精确 threadId、status、最新轮次 ID／状态／时间。身份、状态及时间校验失败或服务不可用返回503，不获取写入权，不调用 start/resume/steer/interrupt。每个上游响应最多64KiB，读取过程超限即取消；总截止15秒，调用者断线也取消。不缓存正文、完整响应或历史，不回退全量历史。
 
+尚未发送首条消息时，只有同一会话的原生 metadata 确认空预览和 idle，且最新轮次查询返回该 ID 的精确原生未落盘响应，才确认 `turn: null`。聊天最近页用这项证据完成空页，带既有历史游标的查询返回 409。再次读取时仍核对当前运行层，首轮落盘后读取实际正文。
+
 `followedSessionStatusSync` 仅在 active 状态与缺失／终态 timing 冲突时读取活动事实。有效的精确 inProgress 轮次才能恢复 timing、标签转圈及输入控制；真正 completed／failed 同轮不会被复活。独立 reader 推断的 interrupted 同轮允许被当前执行实例的明确 active + inProgress 事实纠正，普通 active 通知本身仍不能复活它。迟到结果须通过账号／运行 scope、状态／timing 引用、关注集合、取消和卸载检查；不会合成历史事件，不写正文，不借用其他标签的 currentTurnId。既有状态 watchdog 可重试小事实查询；不恢复静默完整历史轮询。
 
 聊天历史继续走原独立 reader 与 token 级工具正文裁剪。网关将当前执行实例的最新轮次快照传给 `registerLocalChatHistoryChannel`；`ChatHistorySelector` 仅覆盖精确匹配的顶层 data[] 轮次执行字段，inProgress 清除旧 completedAt／durationMs，其他轮次和所有 items 保持原投影规则。小快照查询失败时不使用推断的 interrupted 冒充权威状态。原第四参数 env 兼容保留；第四参数也可显式传入只读快照回调。

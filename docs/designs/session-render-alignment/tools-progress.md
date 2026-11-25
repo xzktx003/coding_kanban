@@ -4,6 +4,8 @@
 
 ## 原包主证据与实现边界
 
+2026-11-23 文件改动对照使用已安装的 `openai.chatgpt 26.1117.41037`。`timeline-activity-presentation-36431ad8bfff.js` 的 `KO` 按文件的实际 Diff 和统计呈现预览。看板活动组现在直接使用聊天投影中逐文件的可用状态。手机点按和桌面键盘可以展开已收到的小 Diff，保留修订行号和增删内容。大 Diff 按原预算裁剪。隔离原生 EventSource 回归接收 100,669,814 字节原始输入，浏览器收到 6,178 个 SSE 数据字符。该数据描述网关投影测试的传输，活动组预览由前端交互用例验证。 [活动组测试](../../../tests/e2e/session-codex-activity-groups.spec.ts)
+
 原包版本 `openai.chatgpt 26.51002.51308`，位于 `.dev-runtime/session-render-alignment/plugin/extension/webview/assets`；格式化副本位于 `plugin-readable`。以下锚点来自实际启用组件或其调用/生产路径。
 
 | 行为                                                                            | 原包锚点                                                                                                                                                                      | 本项目实现                                                                                                                                                 |

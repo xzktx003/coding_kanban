@@ -20,7 +20,7 @@
 
 ## 产品集成与所有权
 
-- 搜索、用户消息导航、源Markdown导出和会话链接进入既有ConversationMenu；`ThreadWorkflowToolbar` 空闲零高度，root已经挂载搜索面板/rail和稳定虚拟锚点。打开搜索时仅该面板占自身自然高度，保留原生align:top并露出首个匹配消息；关闭后零高度。隐藏的同线程挂载不会消费导出/复制、主动聚焦或发搜索请求。Ctrl/Cmd+F只由实际可见所属面板处理；Enter/Shift+Enter、Ctrl/Cmd+G/F3、IME与Escape由tool子任务集成，CSS Custom Highlight定位真实Markdown文本，保持原DOM。root已经将实际agentMessage.phase投影，completed commentary不会误进入fallback搜索。
+- 搜索、用户消息导航、源Markdown导出和会话链接进入既有ConversationMenu；`ThreadWorkflowToolbar` 空闲零高度，root已经挂载搜索面板/rail和稳定虚拟锚点。打开搜索后按当前对话窗格分配空间，保留匹配消息的顶部定位。关闭搜索后焦点回到该对话。隐藏的同线程挂载不会消费导出/复制、主动聚焦或发搜索请求。Ctrl/Cmd+F只由实际可见所属面板处理；Enter/Shift+Enter、Ctrl/Cmd+G/F3、IME与Escape由tool子任务集成，CSS Custom Highlight定位真实Markdown文本，保持原DOM。root已经将实际agentMessage.phase投影，completed commentary不会误进入fallback搜索。
 - 原生搜索通过只读 `POST /api/codex/thread/search-occurrences`；捕获thread/query/cursor、150ms debounce、AbortController、原生limit250。返回真实turn/item/snippet/UTF16 range/cursor；远端结果在只读加载对应inclusive cursor并找到实际虚拟row以后才导航。较旧owner/query/result不能抢导航；分页点击原子合并，nextCursor重复显式报错。404/405/501才启用已加载历史fallback，400/401/403/5xx、无效响应和游标均显式报错；不制造整段历史或伪造rowId。部分历史的搜索和导出明确标明载入范围。
 - 导出从结构化user/assistant/plan消息构造，排除UI、raw reasoning、公开摘要和未完成回复；清洁协议citation且保留代码围栏字面内容。会话URL沿用当前协议/主机/端口，清理无关query/hash/credentials。
 - 复制链接入口已接 `useUrlParamThread`。只读验证原生id/cwd/实际turn历史，合并到捕获线程缓存，原完整read响应的设置经`nativeThreadSettings/hydrateThreadModel`按提交前捕获的原owner revision投影；较新原owner设置和B配置保留。通过既有`useLayoutStore.setView`离开保护批准后才加入关注并由`useSessionTabActions.selectTab`同步标签/输入/项目。读历史期间、确认框期间重新检查初始选择CAS；取消或用户选择B时不加入原关注、不切输入/项目、不改草稿。已有`CodexAccessNotice`的`thread/access {release:false}`仅轮询`ownership.access`只读占用状态；没有release:true、resume、execution acquire、start/send/stop。
@@ -28,6 +28,26 @@
 - AgentMessageItem提供完成复制/原生fork/selection reply与hook stats；保留引用与侧边追问。有效`::code-comment`经review parser进入`NativeReviewFindings`和按实际thread/turn/item的保存store，虚拟卸载不删除发现。native触控控件44px，无被动自动聚焦。
 - Plan Open使用实际同源独立浏览器页面。`main.tsx`在挂载WorkbenchShell之前选择`PlanWindowEntry`，不挂载主/会话App；有界sessionStorage不可变snapshot、opaque UUID query、30分钟expiry、opener=null。独立realm渲染同一CodexMarkdown代码/表格/图片/visualize，捕获theme/owner/cwd；仅显式安全文件引用通过BroadcastChannel在原窗口定位原项目文件，不切输入/项目。独立entry重置并在卸载时恢复自身document的浏览器body margin/background/colorScheme，自己的root与document canvas采用已渲染原生pane实际背景色（透明时才使用有界snapshot fallback），避免8px白边、overscroll白色或工作台背景色带；不写主窗口样式。缺失、错误或过期snapshot显式错误；不插入随机HTML、不用下载替代Open。
 - FileViewer原文件选区进入同一`addBrowserEditorContext`校验管线。按动作时捕获真实Codex/draftOwner/thread/cwd，匹配已验证canonical alias与pinned file root，严格子路径/范围/文本限制；来源项目不匹配时显式拒绝，不加到其他项目草稿。CC/ACP既有文字追加保留。
+
+### 短视口搜索
+
+已安装的 VS Code 扩展 `26.1117.41037` 中，`local-conversation-thread-2823fb16c3bc.js` 的搜索适配器等目标条目投影和布局就绪后再定位。`artifact-find-bar-18ad6412a7a5.js` 将查找控件放在一行，关闭时把焦点交还当前阅读面。看板将搜索控件固定在结果列表上方，并用实际对话窗格高度约束结果面板。软键盘或短屏缩小可见区域时，发送栏在非聚焦状态暂时收起。
+
+Chromium 以 320、390 和 700px 三种触屏宽度复验。仅可视视口缩短、可视视口带顶部偏移和布局视口缩短均覆盖。390 和 700px 用例在可见底边为 360px 时，正文高度由 0px 恢复到 117px。输入框保持焦点，末条结果进入自己的滚动区域，点击相邻结果可见准确原文高亮。关闭控件与 Escape 均恢复对话焦点和原草稿。浏览器通过隔离夹具检查请求身份。 [触屏回归](../../../tests/e2e/session-thread-workflows.spec.ts)
+
+### 长回复内的搜索定位
+
+VS Code 扩展 `26.1117.41037` 的 `local-conversation-thread-2823fb16c3bc.js` 使用轮次、条目和条目内的命中序号，等目标条目的投影和布局完成后再定位。看板先定位虚拟消息行，待目标文字渲染后用高亮范围测量位置。超出对话视口时露出该处及附近正文，超出代码块或表格的横向可见范围时滚动该区块。正文滚动完成后保存行内偏移，后续虚拟列表重新测量时按该偏移恢复。手动滚动以最新阅读操作为准。
+
+390px 触屏短视口和 1440px 桌面浏览器都复现了长回复第二处高亮留在视口下方，以及单行代码末尾被裁在右侧。浏览器用例从未挂载的旧回复开始，顺序切换同一回复内的四个命中，再按反序返回。用例检查实际文字高亮、宽代码块和表格的横向滚动、草稿保留，以及手动滚离后正文重绘的阅读位置。 [浏览器回归](../../../tests/e2e/session-thread-workflows.spec.ts)
+
+### 搜索结果的无障碍交互
+
+结果列表用列表项承载原生按钮，当前命中用 `aria-current` 标记。顶部保留紧凑数字计数，读屏状态用完整句子说明当前命中、结果数量、正在查找及载入进度。原生结果还有下一页时提示已载入的数量；回退到不完整本地历史时明确载入范围。分页按钮位于结果列表之外。 [ARIA in HTML](https://www.w3.org/TR/html-aria/#avoid-overriding-interactive-elements-with-non-interactive-roles) · [WCAG 搜索状态消息](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html)
+
+390px 触屏与 1280px 桌面浏览器改前均识别出三个列表项、零个结果按钮。改后分别用轻点和 Tab、Space 选择第二条并检查正文高亮，验证清空查询、无匹配反馈及 Escape 恢复原对话焦点。隔离原生接口单测检查查询中、部分分页、分页完成和仅搜索已载入历史的状态。浏览器使用 Chromium 无障碍快照，触屏由浏览器模拟。 [浏览器回归](../../../tests/e2e/session-thread-workflows.spec.ts) · [状态单测](../../../apps/web/src/session-mode/features/thread-workflows/ThreadWorkflowToolbar.remote.test.tsx)
+
+「载入更多搜索结果」和回退时的「载入更早历史」在请求期间保持按钮焦点，暂停重复触发。最后一页完成、按钮移除时，仍在该按钮上的焦点转到「下一个搜索结果」。没有匹配时回到搜索输入框。手动移开的焦点按用户选择保留。390px 和 1280px 的 Chromium 模拟键盘复现分页中断，并分别验证主动切换焦点与停留在按钮的情况。 [分页焦点回归](../../../tests/e2e/session-thread-workflows.spec.ts) · [W3C 键盘焦点指南](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#discernibleandpredictablekeyboardfocus)
 
 ## 红绿灯及当前证据
 

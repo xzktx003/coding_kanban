@@ -6,7 +6,15 @@
 
 `completedTurnChanges` 优先采用同 thread/turn 的最后一个 `turn/diff/updated` 净 patch；最终 item 快照及已完成 item 回执用于补齐文件类型和精确操作范围。失败或拒绝的 patch 不进入已应用操作集合；旧格式缺失 apply status 的记录只读展示。
 
-`useSavedTurnReviewStore` 克隆 threadId、turnId、cwd、patch、原生 fileChange 批次及选中文件。右侧保存视图保持这个快照，切项目或收到新历史不改变它。统一／并排视图保留 hunk 原行号、语法色与逐词标记；文件入口在所属项目打开并定位首个可用行。可明确返回当前工作区，现有暂存／还原能力仍在工作区 Git 面板。
+`useSavedTurnReviewStore` 克隆 threadId、turnId、cwd、patch、原生 fileChange 批次及选中文件。右侧保存视图保持这个快照，切项目或收到新历史不改变它。统一／并排视图保留 hunk 原行号、语法色与逐词标记。点文件名时，以保存记录的目录解析实际文件，按补丁定位到变更块起点。关闭面板、离开会话页、切换工具或打开另一份审查时，作废正在等待的文件打开请求。可明确返回当前工作区，现有暂存／还原能力仍在工作区 Git 面板。 [文件定位规则](session-file-management.md#对话文件链接与符号链接解析) · [手机及桌面真实符号链接回归](../tests/e2e/session-file-symlinks.spec.ts)
+
+### 预览阅读与自动换行
+
+点按眼睛按钮或用键盘打开后，焦点进入 Diff 预览。Tab 可到复制、文件菜单、关闭和正文，PageDown 翻页，Home／End 跳到首尾。按 Esc 或点击关闭回到原按钮，并保留聊天阅读位置。文件名悬浮仍可快速查看。
+
+点开的预览默认换行，文件菜单可切换为横向滚动。完整审查开启「自动换行」时，统一和并排视图都会按可见列宽折行，路径、缩进和复制的 patch 保持原样。参考本机 Codex 扩展 26.1117.41037 的 `review-file-tree-decoration-7e15f82de7d2.js` 和 `app-initial-30fc13281a3b.js`，它们将换行选择交给 Diff 渲染器，并单独约束长词的折行。 [VS Code Diff 换行选项](https://github.com/microsoft/vscode/blob/1.145.0/src/vs/editor/browser/widget/diffEditor/diffEditorOptions.ts#L69-L76)
+
+预览的正文共用一个滚动区。窄预览将文件名和增删统计上下排列，为文件名留出空间，操作区保持可点按。浏览器测试验证在 320×414 的模拟视口中可从首行跳到 1,350 行末尾，文件名和关闭按钮仍可见。 [预览与换行回归](../tests/e2e/session-codex-diff-preview.spec.ts)
 
 ## 撤销与重新应用
 

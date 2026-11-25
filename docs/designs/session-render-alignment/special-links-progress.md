@@ -181,4 +181,6 @@ Node 网关直接提供固定 capabilities/get HTTP 通路，保留原地址、�
 
 新增 `tests/e2e/session-codex-short-viewport.spec.ts` 分别覆盖两种宽度的真实 wheel／mouse 路径和自动滚动控制。真实 wheel 先解除 pinned，之后悬停 800ms 每帧命中链接且 y 波动小于 1px，预览可见、Escape 收起，未发送草稿保留；未发起 start／steer／interrupt／resume／stop。该整页复现使用受控短网站字段，不是原生 RPC／远程 MCP 验收；滚动截图展示本项目独有导航与固定输入区，不能据此宣称所有低高度 UI 都已与 VS Code 等同。
 
+2026-11-23 复验时，700×360 的单链接样例正文高度与视口均为 143px。回归改用含链接和数段正文的样例，先检查实际滚动空间，再检查自动跟随和真实滚轮阅读两种行为。 [短视口回归](../../../tests/e2e/session-codex-short-viewport.spec.ts)
+
 四项浏览器回归日志 `/tmp/codex-short-viewport-delivery.log`，截图与逐帧／自动滚动证据在 `.dev-runtime/codex-short-viewport-delivery/`，索引 `.dev-runtime/codex-short-viewport-evidence.md`。本次只补回归与更正失败归因，没有改生产滚动逻辑、放宽原 rich 定位／动画／内存断言。此前低高度 hover 移位疑点撤销；帧平滑度、常规上下文 RSS、真实远程连接、Statsig、图片地址和原目标其余分支仍待闭合。
