@@ -14,7 +14,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { DropdownMenuItem } from "../ui/dropdown-menu";
 import {
   dismissSessionManagementOperation,
-  pendingSessionManagementOperations,
   retrySessionManagementSync,
   useSessionManagementSyncStatus,
 } from "../../services/sessionManagementClient";
@@ -50,6 +49,7 @@ export function SessionSyncIndicator({
       pending: s.pending,
       blocked: s.blocked,
       error: s.error,
+      review: s.review,
     })),
   );
   const [open, setOpen] = useState(false);
@@ -176,34 +176,32 @@ export function SessionSyncIndicator({
               !(row.channel === "management" && management.blocked) && (
                 <span>修改已保存在本机，连接恢复后自动同步。</span>
               )}
-            <small>{connectionFailureText(row.failure) ?? row.error}</small>
+            {!(row.channel === "management" && management.review.length) &&
+              <small>{connectionFailureText(row.failure) ?? row.error}</small>}
           </div>
         ))}
-        {management.blocked > 0 &&
-          pendingSessionManagementOperations()
-            .filter((op) => op.state !== "pending")
-            .slice(0, 10)
-            .map((op) => (
-              <div className="session-sync-row" key={op.operationId}>
-                <span>
-                  {op.action.type === "pin" ? "置顶更改" : "已读状态更改"} ·{" "}
-                  {op.target.id.slice(0, 32)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        "确认已查看共享状态，并忽略这条旧同步记录？这只清理本机管理记录。",
-                      )
-                    )
-                      dismissSessionManagementOperation(op.operationId);
-                  }}
-                >
-                  已核对，忽略旧记录
-                </button>
-              </div>
-            ))}
+        {management.review.map((op) => (
+          <div className="session-sync-row" key={op.operationId}>
+            <span>
+              {{ pin: "置顶更改", read: "标记已读", unread: "标记未读", complete: "回复完成记录" }[op.type]} ·{" "}
+              {op.threadId.slice(0, 32)}
+            </span>
+            <small>{op.error ?? "等待原操作的确认凭据"}</small>
+            <button
+              type="button"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "确认已查看共享状态，并忽略这条旧同步记录？这只清理本机管理记录。",
+                  )
+                )
+                  dismissSessionManagementOperation(op.operationId);
+              }}
+            >
+              已核对，忽略旧记录
+            </button>
+          </div>
+        ))}
         {streamFailed && (
           <div
             className="session-sync-row"
@@ -217,34 +215,36 @@ export function SessionSyncIndicator({
             <small>{stream.error ?? "恢复后将核对任务状态与最新消息。"}</small>
           </div>
         )}
-        <button
-          className="session-sync-retry"
-          type="button"
-          onClick={() => {
-            for (const row of rows)
-              if (row.channel === "management") retrySessionManagementSync();
-              else
-                window.dispatchEvent(
-                  new CustomEvent("session-sync-retry", {
-                    detail: { channel: row.channel },
-                  }),
-                );
-            if (streamFailed) retryEventStream();
-          }}
-        >
-          {management.blocked
-            ? "核对共享状态"
-            : rows.length
-              ? "立即同步"
-              : "重试接收消息"}
-        </button>
-        <button
-          type="button"
-          className="session-sync-retry"
-          onClick={downloadSessionConnectionDiagnostic}
-        >
-          导出连接诊断
-        </button>
+        <div className="session-sync-actions">
+          <button
+            className="session-sync-retry"
+            type="button"
+            onClick={() => {
+              for (const row of rows)
+                if (row.channel === "management") retrySessionManagementSync();
+                else
+                  window.dispatchEvent(
+                    new CustomEvent("session-sync-retry", {
+                      detail: { channel: row.channel },
+                    }),
+                  );
+              if (streamFailed) retryEventStream();
+            }}
+          >
+            {management.blocked
+              ? "核对共享状态"
+              : rows.length
+                ? "立即同步"
+                : "重试接收消息"}
+          </button>
+          <button
+            type="button"
+            className="session-sync-retry"
+            onClick={downloadSessionConnectionDiagnostic}
+          >
+            导出连接诊断
+          </button>
+        </div>
       </PopoverContent>
     </Popover>
   );

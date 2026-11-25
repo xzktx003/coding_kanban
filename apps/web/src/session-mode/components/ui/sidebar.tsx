@@ -59,6 +59,12 @@ function useSidebar() {
   return context;
 }
 
+function useCloseMobileSidebar() {
+  // A selection can finish after the viewport has switched to the desktop sidebar.
+  const setOpenMobile = React.useContext(SidebarContext)?.setOpenMobile;
+  return React.useCallback(() => setOpenMobile?.(false), [setOpenMobile]);
+}
+
 function SidebarProvider({
   defaultOpen = true,
   open: openProp,
@@ -846,5 +852,6 @@ export {
   SidebarRail,
   SidebarSeparator,
   SidebarTrigger,
+  useCloseMobileSidebar,
   useSidebar,
 };

@@ -1,4 +1,4 @@
-import { subagentParent } from "@agent-orchestrator/shared";
+import { classifySubagentThread } from "@agent-orchestrator/shared/session-subagents";
 import { useSubagentStore } from "@session/features/subagents/store";
 import { SessionRowMenu } from "../../common/SessionRowMenu";
 import { SessionRowTitle } from "../../common/SessionRowTitle";
@@ -8,7 +8,7 @@ import {
   DropdownMenuSeparator,
 } from "../../ui/dropdown-menu";
 import { SessionAgentBadge } from "../../common/SessionAgentBadge";
-import { SessionStatus, UnreadDot } from "../../common/SessionStatus";
+import { SessionStatus } from "../../common/SessionStatus";
 import { useSessionNameStore } from "../../../stores/useSessionNameStore";
 import { renameSession } from "../../../services/sessionNames";
 import { useShallow } from "zustand/react/shallow";
@@ -32,6 +32,7 @@ import type {
   ThreadListParams,
   ThreadListResponse,
   ThreadNameUpdatedNotification,
+  ThreadStatus,
 } from "@session/bindings/v2";
 import {
   useCodexStore,
@@ -39,6 +40,7 @@ import {
 } from "@session/components/codex/stores";
 import { RenameThreadDialog } from "@session/components/codex/thread/RenameThreadDialog";
 import { Button } from "@session/components/ui/button";
+import { useCloseMobileSidebar } from "@session/components/ui/sidebar";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -63,6 +65,7 @@ import {
   deleteThread,
   listThreads,
 } from "@session/services/apiAdapt";
+import { SessionApiError } from "@session/services/apiAdapt/shared";
 import { gitRemoveWorktree } from "@session/services/apiAdapt/git";
 import { codexService } from "@session/services/codexService";
 import { useAgentCenterStore, useLayoutStore } from "@session/stores";
@@ -80,6 +83,16 @@ import {
   captureArchivedThread,
 } from "../composer/archiveThreadUndo";
 import { writeNativeMarkdownClipboard } from "../presentation/nativeMarkdownClipboard";
+import type { SidebarCodexThread } from "@session/services/sidebarCodexActivity";
+import { readWithDeadline } from "@session/services/sessionReadQueue";
+import {
+  syncRetryDelay,
+  useSessionConnectionDiagnostics,
+} from "@session/services/sessionConnectionDiagnostics";
+import {
+  captureNativeExecutionScope,
+  isNativeExecutionScopeCurrent,
+} from "@session/services/nativeTurnExecutionProof";
 
 type ThreadCopyScope = { current: object | null };
 function observeThreadIdCopy(
@@ -103,6 +116,10 @@ function copyThreadId(id: string, scope: ThreadCopyScope) {
 
 interface ThreadListProps {
   cwd: string;
+  loadedThreads?: readonly SidebarCodexThread[];
+  loadedIds?: ReadonlySet<string>;
+  projectPageDepths?: Map<string, number>;
+  visible?: boolean;
 }
 
 interface ThreadAction {
@@ -120,7 +137,29 @@ const EMPTY_LIST: ThreadListResponse = {
   backwardsCursor: null,
 };
 
-const PAGE_SIZE = 3;
+const PAGE_SIZE = 5;
+const LIST_TIMEOUT_MS = 15_000;
+const NO_LOADED_THREADS: readonly SidebarCodexThread[] = [];
+const NOT_LOADED: ThreadStatus = { type: "notLoaded" };
+
+function listTimedOut(error: unknown) {
+  return error instanceof DOMException && error.name === "TimeoutError";
+}
+
+function transientListFailure(error: unknown) {
+  return (
+    listTimedOut(error) ||
+    error instanceof TypeError ||
+    (error instanceof SessionApiError &&
+      (error.status === 408 || error.status === 429 || error.status >= 500))
+  );
+}
+
+function listErrorText(error: unknown) {
+  if (listTimedOut(error)) return "读取项目会话超时";
+  if (error instanceof TypeError) return "暂时无法连接会话服务";
+  return error instanceof Error ? error.message : String(error);
+}
 
 function ThreadSelection({
   threadId,
@@ -133,7 +172,14 @@ function ThreadSelection({
   return children(selected);
 }
 
-export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
+export const ThreadList = memo(function ThreadList({
+  cwd,
+  loadedThreads = NO_LOADED_THREADS,
+  loadedIds,
+  projectPageDepths,
+  visible = true,
+}: ThreadListProps) {
+  const closeMobileSidebar = useCloseMobileSidebar();
   const copyScope = useRef<object | null>(null);
   useLayoutEffect(() => {
     copyScope.current = {};
@@ -143,6 +189,12 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
   }, [cwd]);
   const childNodes = useSubagentStore((s) => s.nodes);
   const names = useSessionNameStore((s) => s.names);
+  const nameSources = useSessionNameStore((s) => s.sources);
+  const nameOf = useCallback((thread: SidebarCodexThread) => {
+    const key = `codex:${thread.id}`;
+    if (nameSources[key] === "manual" && names[key]) return names[key];
+    return thread.name?.trim() || names[key] || thread.preview || "New chat";
+  }, [names, nameSources]);
   const { cwd: workspaceCwd, setCwd } = useWorkspaceStore(
     useShallow((state) => ({ cwd: state.cwd, setCwd: state.setCwd })),
   );
@@ -169,7 +221,7 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
   const [renameError, setRenameError] = useState<string>();
   const renamePendingRef = useRef(false);
   const [refreshCounter, setRefreshCounter] = useState(0);
-  const [pendingDelete, setPendingDelete] = useState<Thread | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<SidebarCodexThread | null>(null);
   const pendingDeleteIsCurrent = useCodexStore(
     (state) =>
       pendingDelete !== null && state.currentThreadId === pendingDelete.id,
@@ -181,27 +233,41 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
 
   const nextCursor = response.nextCursor;
   const requestRef = useRef(0);
+  const listLifetime = useRef<AbortController | null>(null);
+  const moreInFlight = useRef(false);
+  const pageCursors = useRef(new Set<string>());
 
   useEffect(() => {
     setResponse(EMPTY_LIST);
+    setLoadError(null);
   }, [cwd]);
 
-  // A freshly started thread is not in the state DB yet, so the backend list
-  // does not return it. Merge in live threads from the store so it shows up
-  // immediately; the DB row takes over on the next reload.
+  const loadedById = useMemo(
+    () => new Map(loadedThreads.map((thread) => [thread.id, thread])),
+    [loadedThreads],
+  );
+  // The history cursor and the current native activity are independent.
+  // Overlay available metadata and surface running threads beyond that cursor.
   const threads = useMemo(() => {
-    const seen = new Set(response.data.map((t) => t.id));
-    const live = storeThreads.filter(
-      (t) =>
-        !childNodes[t.id] &&
-        !subagentParent(t) &&
-        t.cwd === cwd &&
-        !seen.has(t.id),
-    );
-    if (live.length === 0) return response.data;
+    const rows = new Map<string, SidebarCodexThread>();
+    for (const thread of [...response.data, ...storeThreads]) {
+      if (thread.cwd !== cwd || childNodes[thread.id] ||
+          classifySubagentThread(thread) === "child" || rows.has(thread.id))
+        continue;
+      const loaded = loadedById.get(thread.id);
+      const unloaded = thread.status?.type === "active" && loadedIds && !loadedIds.has(thread.id);
+      rows.set(thread.id, loaded ?? (unloaded ? { ...thread, status: NOT_LOADED } : thread));
+    }
+    for (const thread of loadedThreads) {
+      if (thread.cwd === cwd && thread.status.type === "active" && !childNodes[thread.id])
+        rows.set(thread.id, thread);
+    }
     const key = sortKey === "created_at" ? "createdAt" : "updatedAt";
-    return [...live, ...response.data].sort((a, b) => b[key] - a[key]);
-  }, [response.data, storeThreads, cwd, sortKey, childNodes]);
+    return [...rows.values()].sort((a, b) =>
+      Number(b.status?.type === "active") - Number(a.status?.type === "active") ||
+      b[key] - a[key],
+    );
+  }, [response.data, storeThreads, loadedThreads, loadedById, loadedIds, cwd, sortKey, childNodes]);
 
   // --- Thread loading (search + sort delegated to backend) ---
 
@@ -212,45 +278,125 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshCounter is the manual reload trigger
   useEffect(() => {
-    let cancelled = false;
     ++requestRef.current;
+    moreInFlight.current = false;
+    pageCursors.current.clear();
     setIsLoadingMore(false);
     setPageError(null);
-    const params: ThreadListParams = {
-      limit: Math.max(PAGE_SIZE, loadedRef.current.count),
-      sortKey,
-      modelProviders: [], // An explicit empty filter includes every provider.
-      cwd,
-      useStateDbOnly: true,
+    if (!visible) return;
+    const controller = new AbortController();
+    listLifetime.current = controller;
+    let scope: ReturnType<typeof captureNativeExecutionScope> | undefined;
+    let reading = false;
+    let retryable = false;
+    let failures = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const current = () =>
+      !controller.signal.aborted && (!scope || isNativeExecutionScopeCurrent(scope));
+    const retryFailedRead = () => {
+      if (
+        !retryable || !current() ||
+        document.visibilityState === "hidden" || navigator.onLine === false
+      )
+        return;
+      // Let a user-requested page commit with its existing cursor first.
+      if (moreInFlight.current) {
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(retryFailedRead, 500);
+      } else void load();
     };
-    const load = async () => {
+    async function load() {
+      if (reading || !current()) return;
+      scope ??= captureNativeExecutionScope();
+      clearTimeout(retryTimer);
+      reading = true;
       setLoading(true);
-      setLoadError(null);
       try {
-        const res = await listThreads(params);
-        if (cancelled) return;
+        const params: ThreadListParams = {
+          limit: Math.max(PAGE_SIZE, loadedRef.current.count, projectPageDepths?.get(cwd) ?? 0),
+          sortKey,
+          modelProviders: [], // An explicit empty filter includes every provider.
+          cwd,
+          useStateDbOnly: true,
+        };
+        const res = await readWithDeadline(
+          (signal) => listThreads(params, { signal, suppressToast: true }),
+          LIST_TIMEOUT_MS,
+          controller.signal,
+        );
+        if (!current()) return;
         for (const thread of res.data)
           if (thread.name?.trim())
             useSessionNameStore
               .getState()
               .initializeName("codex", thread.id, thread.name, "native");
         loadedRef.current = { cwd, count: res.data.length };
+        if (projectPageDepths?.has(cwd)) projectPageDepths.set(cwd, res.data.length);
+        pageCursors.current.clear();
         setResponse(res);
-      } catch (err) {
-        if (!cancelled)
-          setLoadError(err instanceof Error ? err.message : String(err));
+        setPageError(null);
+        setLoadError(null);
+        retryable = false;
+        failures = 0;
+      } catch (error) {
+        if (!current()) return;
+        setLoadError(listErrorText(error));
+        retryable = transientListFailure(error);
+        if (retryable && ++failures <= 3)
+          retryTimer = setTimeout(retryFailedRead, syncRetryDelay(failures));
       } finally {
-        if (!cancelled) setLoading(false);
+        reading = false;
+        if (!controller.signal.aborted) setLoading(false);
       }
-    };
-    void load();
+    }
+    const stopDiagnostics = useSessionConnectionDiagnostics.subscribe(
+      (next, previous) => {
+        if ((previous.health.failure && !next.health.failure) ||
+            (previous.events.failure && !next.events.failure)) retryFailedRead();
+      },
+    );
+    window.addEventListener("session-connection-retry", retryFailedRead);
+    // StrictMode disposes the initial effect before it can own a network read.
+    queueMicrotask(() => void load());
     return () => {
-      cancelled = true;
       ++requestRef.current;
+      clearTimeout(retryTimer);
+      stopDiagnostics();
+      window.removeEventListener("session-connection-retry", retryFailedRead);
+      controller.abort();
+      listLifetime.current = null;
     };
-  }, [cwd, sortKey, refreshCounter]);
+  }, [cwd, sortKey, refreshCounter, projectPageDepths, visible]);
 
   const refresh = useCallback(() => setRefreshCounter((n) => n + 1), []);
+
+  const previousActivity = useRef({ cwd, threads: loadedThreads });
+  const completedSinceRead = useRef(new Set<string>());
+  useEffect(() => {
+    const previous = previousActivity.current;
+    previousActivity.current = { cwd, threads: loadedThreads };
+    const completed = completedSinceRead.current;
+    if (!visible || !loadedIds || previous.cwd !== cwd) {
+      completed.clear();
+      return;
+    }
+    // An external turn can enter the recent history after its activity row
+    // goes away. Let a page the user already requested finish first.
+    for (const thread of previous.threads) {
+      if (thread.status.type !== "active") continue;
+      const current = loadedById.get(thread.id);
+      if (current ? current.status.type !== "active" : !loadedIds.has(thread.id))
+        completed.add(thread.id);
+    }
+    if (!completed.size || loading || isLoadingMore) return;
+    if (loadedRef.current.count > PAGE_SIZE) {
+      const shown = new Set(response.data.map((thread) => thread.id));
+      // Leave room for newly completed rows without displacing older pages.
+      for (const id of completed) if (!shown.has(id)) loadedRef.current.count++;
+    }
+    completed.clear();
+    refresh();
+  }, [cwd, visible, loadedIds, loadedThreads, loadedById, loading, isLoadingMore, response.data, refresh]);
 
   // The selected project's separate live list is replaced on navigation. Reload
   // its sidebar once on departure so threads saved since the last read remain.
@@ -261,25 +407,19 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
     if (previous === cwd && workspaceCwd !== cwd) refresh();
   }, [cwd, workspaceCwd, refresh]);
 
-  // When a new thread is created in the store (e.g. after threadStart),
-  // refresh the list so the sidebar reflects it immediately.
-  const seenStoreIdsRef = useRef<Set<string>>(new Set());
+  // A thread added after mounting may be newer than the current native page.
+  // Rows already in the store are covered by the initial sidebar read.
+  const previousStore = useRef({ cwd, threads: storeThreads });
   useEffect(() => {
-    const localIds = new Set(response.data.map((t) => t.id));
-    const newIds = storeThreads
-      .filter(
-        (t) =>
-          !childNodes[t.id] &&
-          !subagentParent(t) &&
-          t.cwd === cwd &&
-          !localIds.has(t.id) &&
-          !seenStoreIdsRef.current.has(t.id),
-      )
-      .map((t) => t.id);
-    if (newIds.length === 0) return;
-    for (const id of newIds) seenStoreIdsRef.current.add(id);
-    refresh();
-  }, [storeThreads, response.data, cwd, refresh, childNodes]);
+    const previous = previousStore.current;
+    previousStore.current = { cwd, threads: storeThreads };
+    if (!visible || previous.cwd !== cwd || previous.threads === storeThreads) return;
+    const knownIds = new Set([...previous.threads, ...response.data].map((t) => t.id));
+    if (storeThreads.some((thread) =>
+      thread.cwd === cwd && !knownIds.has(thread.id) &&
+      !childNodes[thread.id] && classifySubagentThread(thread) !== "child",
+    )) refresh();
+  }, [storeThreads, response.data, cwd, refresh, childNodes, visible]);
 
   useEffect(() => {
     if (!isDesktopTauri()) return;
@@ -330,11 +470,19 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
   const handleOpenThread = useCallback(
     async (threadId: string, preview?: string) => {
       addAgentCard({ kind: "codex", id: threadId, preview, cwd });
-      setCurrentAgentCardId(threadId);
+      setCurrentAgentCardId(threadId, "codex");
       setView("agent");
+      closeMobileSidebar();
       await handleSelectThread(threadId);
     },
-    [handleSelectThread, setView, setCurrentAgentCardId, addAgentCard, cwd],
+    [
+      addAgentCard,
+      closeMobileSidebar,
+      cwd,
+      handleSelectThread,
+      setCurrentAgentCardId,
+      setView,
+    ],
   );
 
   const handleArchive = useCallback(
@@ -373,14 +521,14 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
         preview: forked.name ?? forked.preview,
         cwd: forked.cwd || cwd,
       });
-      setCurrentAgentCardId(forked.id);
+      setCurrentAgentCardId(forked.id, "codex");
       setView("agent");
       refresh();
     },
     [cwd, addAgentCard, setCurrentAgentCardId, setView, refresh],
   );
 
-  const handleDeleteWorktree = useCallback(async (thread: Thread) => {
+  const handleDeleteWorktree = useCallback(async (thread: SidebarCodexThread) => {
     const { cwd: mainCwd } = useWorkspaceStore.getState();
     if (!mainCwd || !thread.cwd.includes("/.codexia/worktrees/")) return;
     const key = thread.cwd.split("/").pop() ?? "";
@@ -410,8 +558,11 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
   );
 
   const handleLoadMore = useCallback(async () => {
-    if (!nextCursor || isLoadingMore) return;
+    const owner = listLifetime.current;
+    if (!owner || !nextCursor || moreInFlight.current || isLoadingMore || loading) return;
     const request = requestRef.current;
+    const scope = captureNativeExecutionScope();
+    moreInFlight.current = true;
     setIsLoadingMore(true);
     setPageError(null);
     try {
@@ -423,8 +574,16 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
         sortKey,
         cwd,
       };
-      const res = await listThreads(params);
-      if (request !== requestRef.current) return;
+      const res = await readWithDeadline(
+        (signal) => listThreads(params, { signal, suppressToast: true }),
+        LIST_TIMEOUT_MS,
+        owner.signal,
+      );
+      if (request !== requestRef.current || !isNativeExecutionScopeCurrent(scope)) return;
+      if (res.nextCursor &&
+          (res.nextCursor === nextCursor || pageCursors.current.has(res.nextCursor)))
+        throw new Error("会话列表返回了重复分页游标，请重试");
+      pageCursors.current.add(nextCursor);
       for (const thread of res.data)
         if (thread.name?.trim())
           useSessionNameStore
@@ -432,28 +591,37 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
             .initializeName("codex", thread.id, thread.name, "native");
       setResponse((prev) => {
         const seen = new Set(prev.data.map((t) => t.id));
-        const data = [...prev.data, ...res.data.filter((t) => !seen.has(t.id))];
+        const appended = res.data.filter((thread) => {
+          if (seen.has(thread.id)) return false;
+          seen.add(thread.id);
+          return true;
+        });
+        const data = [...prev.data, ...appended];
         loadedRef.current = { cwd, count: data.length };
+        projectPageDepths?.set(cwd, data.length);
         return { ...res, data };
       });
     } catch (error) {
-      if (request === requestRef.current)
-        setPageError(error instanceof Error ? error.message : String(error));
+      if (request === requestRef.current && isNativeExecutionScopeCurrent(scope))
+        setPageError(listErrorText(error));
     } finally {
-      if (request === requestRef.current) setIsLoadingMore(false);
+      if (request === requestRef.current) {
+        moreInFlight.current = false;
+        setIsLoadingMore(false);
+      }
     }
-  }, [cwd, isLoadingMore, nextCursor, sortKey]);
+  }, [cwd, isLoadingMore, loading, nextCursor, projectPageDepths, sortKey]);
 
   const openRenameDialog = useCallback(
-    (thread: Thread) => {
+    (thread: SidebarCodexThread) => {
       // Prefer explicit name, fall back to preview (first message).
       setRenameThreadId(thread.id);
       setRenameValue(
-        names[`codex:${thread.id}`] ?? thread.name ?? thread.preview,
+        nameOf(thread),
       );
       setRenameError(undefined);
     },
-    [names],
+    [nameOf],
   );
 
   const handleRenameSubmit = useCallback(async () => {
@@ -518,7 +686,7 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
 
   // Shared action list for the context menu.
   const threadActions = useCallback(
-    (thread: Thread): ThreadAction[] => {
+    (thread: SidebarCodexThread): ThreadAction[] => {
       const isPinned = pinnedIds.some(
         (p) => p.kind === "codex" && p.id === thread.id,
       );
@@ -533,7 +701,7 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
             const item = {
               kind: "codex",
               id: thread.id,
-              title: (thread.name || thread.preview || "Codex").slice(0, 512),
+              title: nameOf(thread).slice(0, 512),
               cwd: thread.cwd || cwd,
             } as const;
             const scope = captureCodexOperationScope();
@@ -606,6 +774,7 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
     },
     [
       cwd,
+      nameOf,
       pinnedIds,
       pinRevision,
       openRenameDialog,
@@ -619,7 +788,7 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col select-none [-webkit-user-select:none] [-webkit-touch-callout:none]">
       <div className="min-h-0 flex-1" aria-busy={loading || undefined}>
-        {loading && threads.length === 0 && (
+        {loading && !loadError && threads.length === 0 && (
           <div
             role="status"
             className="flex items-center gap-2 p-2 text-xs text-muted-foreground"
@@ -631,7 +800,7 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
         {loadError && (
           <div role="alert" className="p-2 text-xs text-destructive">
             <p>会话加载失败：{loadError}</p>
-            <Button variant="ghost" size="sm" onClick={refresh}>
+            <Button variant="ghost" size="sm" onClick={refresh} disabled={loading}>
               重试
             </Button>
           </div>
@@ -676,14 +845,13 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
                     <div className="session-nav-title">
                       <SessionAgentBadge kind="codex" />
                       <SessionRowTitle
-                        title={
-                          names[`codex:${thread.id}`] ??
-                          thread.name ??
-                          (thread.preview || "New chat")
-                        }
+                        title={nameOf(thread)}
                         detail={`Codex · ${formatThreadAge(thread.createdAt)}`}
                       />
-                      <SessionStatus kind="codex" id={thread.id} compact />
+                      <SessionStatus kind="codex" id={thread.id} listedCodexStatus={thread.status} compact />
+                      {pinnedIds.some((item) => item.kind === "codex" && item.id === thread.id) && (
+                        <Pin size={12} className="shrink-0 text-muted-foreground" aria-label="已置顶" />
+                      )}
                     </div>
                     <div className="session-nav-meta">
                       <span className="session-nav-age">
@@ -752,6 +920,7 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
         <SessionLoadMore
           loading={isLoadingMore}
           error={Boolean(pageError)}
+          showLabel
           onClick={handleLoadMore}
         />
       )}
@@ -767,9 +936,7 @@ export const ThreadList = memo(function ThreadList({ cwd }: ThreadListProps) {
             <AlertDialogDescription>
               将永久删除“
               {pendingDelete
-                ? (names[`codex:${pendingDelete.id}`] ??
-                  pendingDelete.name ??
-                  pendingDelete.preview)
+                ? nameOf(pendingDelete)
                 : ""}
               ”的历史记录，此操作无法撤销。
               {pendingDeleteIsCurrent ? "当前会话视图也会关闭。" : ""}

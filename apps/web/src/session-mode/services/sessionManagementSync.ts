@@ -1,8 +1,11 @@
 import type {
   ManagedSessionKind,
+  ManagedSessionTarget,
   SessionManagementAction,
   SessionManagementEntry,
   SessionManagementOperation,
+  SessionManagementReadPendingReason,
+  SessionManagementReadRefresh,
   SessionManagementReconciliation,
   SharedSessionManagement,
 } from "@agent-orchestrator/shared";
@@ -34,6 +37,7 @@ type Options = {
   apply?: (snapshot: SharedSessionManagement) => void;
   error?: (message: string) => void;
   success?: () => void;
+  selectedCodexThread?: () => string | null;
 };
 export interface ManagementConfirmation {
   namespace: string;
@@ -55,19 +59,23 @@ const confirmationIntent = (op: SessionManagementOperation) =>
 const MANAGEMENT_ENDPOINT = "/api/session/management";
 const RECONCILE_PER_PASS = 2;
 const RECONCILE_RETRY_MS = [6_000, 18_000, Infinity];
+const READ_CHECK_LIMIT = 32;
+const transientReadReasons = new Set(["busy", "state-changed", "native-unavailable"]);
 const reconciliationReasons = {
   acknowledged: ["receipt"],
   satisfied: ["current-state"],
   rejected: ["intent-mismatch", "precondition"],
   superseded: ["pin-changed", "manual-unread", "reply-changed"],
-  unresolved: ["account-unavailable", "account-changed", "native-unavailable", "state-changed", "insufficient-evidence", "busy"],
+  unresolved: ["account-unavailable", "account-changed", "native-unavailable", "state-changed", "insufficient-evidence", "reply-unverified", "shared-read-stale", "busy"],
 };
-const reviewMessages = {
+const reviewMessages: Record<SessionManagementReadPendingReason, string> = {
   "account-unavailable": "暂时无法核实原账号，已保留旧操作",
   "account-changed": "账号范围已变化，已保留旧操作",
   "native-unavailable": "暂时无法读取原生已读状态，已保留旧操作",
   "state-changed": "核对期间会话状态有变化，已保留旧操作",
   "insufficient-evidence": "当前状态不足以确认这条旧操作，记录已保留",
+  "reply-unverified": "在最近的原生轮次中未核实原回复",
+  "shared-read-stale": "原生已读，正在核对看板的读状态",
   busy: "共享管理核对繁忙，稍后重试",
 };
 
@@ -111,6 +119,10 @@ const matches = (
   entry.namespace === op.target.namespace &&
   entry.kind === op.target.kind &&
   entry.id === op.target.id;
+const hasRequiredReadProof = (kind: ManagedSessionKind, action: SessionManagementAction) =>
+  kind !== "codex" || (action.type !== "read" && action.type !== "unread") ||
+  (typeof action.nativeReadRevision === "string" && !!action.nativeReadRevision &&
+    typeof action.nativeScope === "string" && !!action.nativeScope);
 
 /** Durable metadata intentions only. Each intent owns a storage key, so two
  * pages cannot erase each other's journal with a read/modify/write of one map.
@@ -125,6 +137,8 @@ export class SessionManagementSync {
   private confirmed = new Map<string, ManagementConfirmation>();
   private issued = new Map<string, PendingManagementOperation>();
   private reconcileAttempts = new Map<string, { count: number; nextAt: number; revision?: number }>();
+  private readChecks = new Map<string, { target: ManagedSessionTarget; retried: boolean }>();
+  private checkedSelection?: string;
   private snapshotFailed = false;
   private fetcher: typeof fetch;
   constructor(private options: Options) {
@@ -187,7 +201,8 @@ export class SessionManagementSync {
     for (const op of this.pending()) {
       if (
         op.state !== "pending" ||
-        op.target.namespace !== value.namespaces[op.target.kind]
+        op.target.namespace !== value.namespaces[op.target.kind] ||
+        !hasRequiredReadProof(op.target.kind, op.action)
       )
         continue;
       let entry = value.entries.find((e) => matches(e, op));
@@ -248,7 +263,7 @@ export class SessionManagementSync {
   record(
     kind: ManagedSessionKind,
     id: string,
-    action: (entry?: SessionManagementEntry) => SessionManagementAction,
+    getAction: (entry?: SessionManagementEntry) => SessionManagementAction,
   ) {
     if (!id || id.length > 512) throw new Error("会话目标无效");
     const current = this.projection();
@@ -257,30 +272,36 @@ export class SessionManagementSync {
       throw new Error("尚未确认当前账号，操作保留在本机，请连接后重试");
     if (current.operationWindow.expiresAt <= Date.now())
       throw new Error("管理同步状态已过期，请刷新同步状态后重试操作");
-    if (this.pending().length >= 256)
+    const pending = this.pending();
+    const action = getAction(current.entries.find(
+      entry => entry.namespace === namespace && entry.kind === kind && entry.id === id,
+    ));
+    if (!hasRequiredReadProof(kind, action))
+      throw new Error("尚未确认原生已读位置，请重新查看对应回复");
+    const existing = kind === "codex" && action.type === "read" ? pending.find(op =>
+      op.state !== "blocked" && op.target.namespace === namespace && op.target.kind === kind && op.target.id === id &&
+      op.action.type === "read" && op.action.replyId === action.replyId &&
+      op.action.manualUnreadRevision === action.manualUnreadRevision &&
+      op.action.nativeReadRevision === action.nativeReadRevision && op.action.nativeScope === action.nativeScope,
+    ) : undefined;
+    if (!existing && pending.length >= 256)
       throw new Error("待核对的管理操作过多，请先处理同步提示");
-    const op: PendingManagementOperation = {
+    const op: PendingManagementOperation = existing ?? {
       operationId: randomUUID(),
       windowId: current.operationWindow.id,
       expiresAt: current.operationWindow.expiresAt,
       createdAt: Math.max(
         Date.now(),
-        ...this.pending().map((op) => op.createdAt + 1),
+        (pending.at(-1)?.createdAt ?? 0) + 1,
       ),
       state: "pending",
       target: { namespace, kind, id },
-      action: structuredClone(
-        action(
-          current.entries.find(
-            (e) => e.namespace === namespace && e.kind === kind && e.id === id,
-          ),
-        ),
-      ),
+      action: structuredClone(action),
     };
     this.issued.set(op.operationId, structuredClone(op));
     while (this.issued.size > 256)
       this.issued.delete(this.issued.keys().next().value!);
-    this.save(op);
+    if (!existing) this.save(op);
     this.publish();
     return op.operationId;
   }
@@ -410,7 +431,10 @@ export class SessionManagementSync {
   }
   syncOnce(refreshEvidence = false): Promise<void> {
     if (this.stopped) return Promise.resolve();
-    if (refreshEvidence) this.reconcileAttempts.clear();
+    if (refreshEvidence) {
+      this.reconcileAttempts.clear();
+      this.checkedSelection = undefined;
+    }
     return (this.running ??= this.sync().finally(() => {
       this.running = undefined;
     }));
@@ -459,6 +483,70 @@ export class SessionManagementSync {
     connectionCheckFailed("management", status ? new SessionSyncError("http", status)
       : this.controller?.signal.aborted ? new SessionSyncError("timeout") : error);
   }
+
+  requestReadCheck(threadId: string): boolean {
+    const namespace = this.snapshot?.namespaces.codex;
+    if (this.stopped || !namespace || !threadId || threadId.length > 512) return false;
+    const target: ManagedSessionTarget = { namespace, kind: "codex", id: threadId };
+    const targetKey = managedSessionKey(target);
+    let reviewing = false;
+    for (const op of this.pending()) {
+      if (op.state === "pending" || managedSessionKey(op.target) !== targetKey) continue;
+      this.reconcileAttempts.delete(op.operationId);
+      reviewing = true;
+    }
+    const entry = this.snapshot!.entries.find(item => managedSessionKey(item) === targetKey);
+    if (!entry?.completed.some(reply => !entry.read.includes(reply.id))) return reviewing;
+    if (!this.readChecks.has(targetKey) && this.readChecks.size >= READ_CHECK_LIMIT) return reviewing;
+    this.readChecks.set(targetKey, { target, retried: false });
+    return true;
+  }
+
+  private async refreshNativeReadState() {
+    if (!this.snapshot || this.controller?.signal.aborted) return;
+    const snapshot = this.snapshot;
+    const journal = this.pending();
+    const selected = this.options.selectedCodexThread?.();
+    const entry = selected ? snapshot.entries.find(item => item.kind === "codex" &&
+      item.id === selected && item.namespace === snapshot.namespaces.codex) : undefined;
+    const selection = entry ? JSON.stringify([entry.namespace, entry.id, entry.revision]) : undefined;
+    if (selection !== this.checkedSelection) {
+      this.checkedSelection = selection;
+      if (entry) this.requestReadCheck(entry.id);
+    }
+    for (const [targetKey, { target, retried }] of this.readChecks) {
+      this.readChecks.delete(targetKey);
+      if (target.namespace !== snapshot.namespaces.codex ||
+          journal.some(op => op.action.type === "unread" && managedSessionKey(op.target) === targetKey)) continue;
+      const current = snapshot.entries.find(item => managedSessionKey(item) === targetKey);
+      if (!current?.completed.some(reply => !current.read.includes(reply.id))) continue;
+      beginConnectionCheck("management", "read", journal.length, "read-state");
+      try {
+        const result: SessionManagementReadRefresh = await this.requestJson({
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ target, expectedRevision: current.revision }),
+        }, MANAGEMENT_ENDPOINT + "/refresh-read-state");
+        if (this.stopped || this.controller?.signal.aborted) return;
+        if (!result?.target || managedSessionKey(result.target) !== targetKey ||
+            !["updated", "unchanged", "unresolved"].includes(result.outcome))
+          throw new SessionSyncError("response");
+        if (result.outcome === "updated") {
+          const fresh = await this.request({ method: "GET" });
+          if (this.stopped || this.controller?.signal.aborted) return;
+          this.snapshot = fresh;
+          this.publish();
+        }
+        if (result.outcome === "unresolved" && !retried && transientReadReasons.has(result.reason) &&
+            !this.readChecks.has(targetKey) && this.readChecks.size < READ_CHECK_LIMIT)
+          this.readChecks.set(targetKey, { target, retried: true });
+        connectionCheckSucceeded("management");
+      } catch (error) {
+        if (!this.stopped) this.diagnosticFailure(error);
+      }
+      return; // One small native readback per existing synchronization pass.
+    }
+  }
+
   private async reconcile() {
     const pending = this.pending();
     const ids = new Set(pending.map(op => op.operationId));
@@ -496,6 +584,8 @@ export class SessionManagementSync {
         if (result.outcome === "unresolved") {
           const error = reviewMessages[result.reason];
           if (op.error !== error) this.save({ ...op, error });
+          if (result.reason === "shared-read-stale" && this.readChecks.size < READ_CHECK_LIMIT)
+            this.readChecks.set(managedSessionKey(op.target), { target: op.target, retried: false });
         } else {
           if (result.outcome === "acknowledged") this.acknowledge(op, result.entry);
           this.options.storage.removeItem(MANAGEMENT_OPERATION_PREFIX + op.operationId);
@@ -542,13 +632,16 @@ export class SessionManagementSync {
         }
         if (
           op.target.namespace !== namespace ||
-          op.expiresAt <= Date.now()
+          op.expiresAt <= Date.now() ||
+          !hasRequiredReadProof(op.target.kind, op.action)
         ) {
           op.state = "blocked";
           op.error =
             op.expiresAt <= Date.now()
               ? "操作确认期限已过，请核对最新状态后重新操作"
-              : "账号范围已变化，旧操作已保留";
+              : op.target.namespace !== namespace
+                ? "账号范围已变化，旧操作已保留"
+                : "旧记录缺少原生已读凭据，等待核对原回复";
           this.save(op);
           this.options.error?.(op.error);
           continue;
@@ -590,6 +683,7 @@ export class SessionManagementSync {
         }
       }
       this.publish();
+      await this.refreshNativeReadState();
       await this.reconcile();
       if (this.stopped) return;
       if (waitingForAccount) this.options.error?.("暂时无法核实原账号，操作已保留");
@@ -610,5 +704,6 @@ export class SessionManagementSync {
     this.confirmed.clear();
     this.issued.clear();
     this.reconcileAttempts.clear();
+    this.readChecks.clear();
   }
 }

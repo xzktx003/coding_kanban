@@ -3,7 +3,7 @@ import type { SessionManagementReconciliation } from "@agent-orchestrator/shared
 import { readWithDeadline } from "./sessionReadQueue";
 
 export type ConnectionChannel = "health" | "tabs" | "projects" | "events" | "management";
-export type ManagementCheckStage = "snapshot" | "write" | "reconcile";
+export type ManagementCheckStage = "snapshot" | "write" | "reconcile" | "read-state";
 export type ConnectionFailureKind =
   | "http"
   | "timeout"

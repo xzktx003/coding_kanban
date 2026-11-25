@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
+import { registerChatHistoryChannel } from "@agent-orchestrator/session-runtime/item-detail";
 
 import { registerSessionModeRoutes } from "./session-mode.js";
 import type { VsCodeWebManager } from "../services/vscode-web-manager.js";
@@ -643,6 +644,81 @@ test("session gateway chat SSE projection stops on oversized frames", async () =
     );
   } finally {
     await app.close();
+  }
+});
+
+test("chat reads the new unsent thread as empty and then reads the persisted first turn", async () => {
+  const app = Fastify();
+  const root = await mkdtemp(join(tmpdir(), "session-first-history-"));
+  const threadId = "draft-thread";
+  const turn = {
+    id: "first-turn", status: "completed", startedAt: 1,
+    items: [{ id: "first-reply", type: "agentMessage", text: "First reply" }],
+  };
+  let persisted = false;
+  const ownerCalls: string[] = [];
+  const nativeCallsFile = join(root, "native-reads");
+  const nativeFixture = `
+    const fs = require("node:fs");
+    const lines = require("node:readline").createInterface({input: process.stdin});
+    lines.on("line", line => {
+      const {id, method, params} = JSON.parse(line);
+      fs.appendFileSync(${JSON.stringify(nativeCallsFile)}, method + "\\n");
+      if (method === "initialize") console.log(JSON.stringify({id, result: {}}));
+      else if (method === "initialized") return;
+      else if (method === "thread/turns/list" && params.threadId === ${JSON.stringify(threadId)})
+        console.log(JSON.stringify({id, result: {data: [${JSON.stringify(turn)}], nextCursor: null}}));
+      else process.exit(1);
+    });
+  `;
+  registerSessionModeRoutes(app, {
+    origin: "http://127.0.0.1:12345",
+    attachmentRoot: join(root, "uploads"),
+    loadDetailChannel: async () => ({
+      registerLocalItemDetailChannel: () => {},
+      registerLocalChatHistoryChannel: (scope, _dataDir, fallback, readCurrentTurn) =>
+        registerChatHistoryChannel(
+          scope,
+          { launch: { command: process.execPath, args: ["-e", nativeFixture] } },
+          "/api/session/api/codex/thread/turns/list", fallback, readCurrentTurn,
+        ),
+    }),
+    fetch: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/health") return Response.json({ status: "ok" });
+      ownerCalls.push(path);
+      assert.equal(JSON.parse(String(init?.body)).threadId, threadId);
+      if (path.endsWith("/metadata")) return Response.json({ thread: {
+        id: threadId, status: { type: "idle" }, preview: persisted ? "prompt" : "",
+      } });
+      assert.equal(path, "/api/codex/thread/turns/list");
+      return persisted
+        ? Response.json({ data: [{ ...turn, items: [] }] })
+        : Response.json({ error: `thread ${threadId} is not materialized yet; thread/turns/list is unavailable before first user message` }, { status: 500 });
+    },
+  });
+  const read = (view = "?view=chat", cursor: string | null = null) => app.inject({
+    method: "POST", url: "/api/session/api/codex/thread/turns/list" + view,
+    payload: { threadId, cursor },
+  });
+  try {
+    const empty = await read();
+    assert.equal(empty.statusCode, 200, empty.body);
+    assert.equal(empty.headers["cache-control"], "no-store");
+    assert.deepEqual(empty.json(), { data: [], nextCursor: null });
+    const earlier = await read("?view=chat", "existing-cursor");
+    assert.equal(earlier.statusCode, 409, earlier.body);
+    assert.equal((await read("", null)).statusCode, 500);
+    await assert.rejects(readFile(nativeCallsFile), { code: "ENOENT" });
+    persisted = true;
+    const history = await read();
+    assert.equal(history.statusCode, 200, history.body);
+    assert.deepEqual(history.json().data[0], turn);
+    assert.equal(await readFile(nativeCallsFile, "utf8"), "initialize\ninitialized\nthread/turns/list\n");
+    assert.deepEqual(new Set(ownerCalls), new Set(["/api/codex/thread/metadata", "/api/codex/thread/turns/list"]));
+  } finally {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
   }
 });
 

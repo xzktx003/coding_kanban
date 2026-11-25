@@ -29,12 +29,13 @@ import type { FeishuReplyBindingStore } from "../services/feishu-reply-binding-s
 import { SessionCodexFeishuNotifier } from "../services/session-codex-feishu-notifier.js";
 import { createSessionCodexCompletionCheck } from "../services/session-codex-completion-check.js";
 import { registerSessionCodexActivityRoutes, readSessionCodexActivity } from "./session-codex-activity.js";
-import { observeSessionReadState, readNativeManagementJson } from "../services/session-read-context.js";
+import { observeSessionReadState, readNativeManagementJson, verifyObservedSessionRead } from "../services/session-read-context.js";
 import type { FeishuCompletionSenderLike } from "../services/agent-completion-feishu-notifier.js";
 import { resolve } from "node:path";
 import { once } from "node:events";
 import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { ReadCurrentChatTurn } from "@agent-orchestrator/session-runtime/item-detail";
 import WebSocket from "ws";
 
 interface SessionModeRouteOptions {
@@ -42,7 +43,7 @@ interface SessionModeRouteOptions {
   loadDetailChannel?: () => Promise<{
     registerLocalMagpieCatalog?: (app: FastifyInstance) => void;
     registerLocalItemDetailChannel: (app: FastifyInstance, dataDir: string) => void;
-    registerLocalChatHistoryChannel?: (app: FastifyInstance, dataDir: string, fallback: (request: FastifyRequest, reply: FastifyReply) => unknown, readCurrentTurn?: (threadId: string, signal: AbortSignal) => Promise<Awaited<ReturnType<typeof readSessionCodexActivity>>["turn"]>) => void;
+    registerLocalChatHistoryChannel?: (app: FastifyInstance, dataDir: string, fallback: (request: FastifyRequest, reply: FastifyReply) => unknown, readCurrentTurn?: ReadCurrentChatTurn) => void;
   }>;
   origin?: string;
   attachmentRoot?: string;
@@ -299,7 +300,8 @@ export function registerSessionModeRoutes(
         }
       }, async (threadId, signal) => {
         if (!origin) throw new Error("会话服务尚未连接");
-        return (await readSessionCodexActivity(origin, fetchUpstream, threadId, signal)).turn;
+        const activity = await readSessionCodexActivity(origin, fetchUpstream, threadId, signal);
+        return activity.awaitingFirstMessage ? { awaitingFirstMessage: true } : activity.turn;
       });
     });
   } else {
@@ -467,6 +469,20 @@ export function registerSessionModeRoutes(
       ...(typeof value.daemonIdentity === "string" && /^[a-f0-9]{64}$/.test(value.daemonIdentity) ? { daemonIdentity: value.daemonIdentity } : {}),
     };
   };
+  const managementReadOptions = (timeout: number) => {
+    const signal = AbortSignal.timeout(timeout);
+    const original = origin;
+    const checkOrigin = () => {
+      if (!original || origin !== original) throw new Error("会话服务范围已变化");
+    };
+    return {
+      context: () => { checkOrigin(); return nativeContext(signal); },
+      call: (method: string, params: Record<string, unknown>) => {
+        checkOrigin();
+        return nativeRequest(`/api/codex/${method}`, params, signal);
+      },
+    };
+  };
   lifecycle = registerSessionLifecycleRoutes(app, {
     file: options.attachmentRoot ? resolve(options.attachmentRoot, "..", "session-lifecycle.json") : undefined,
     origin: () => origin, fetch: fetchUpstream,
@@ -480,13 +496,8 @@ export function registerSessionModeRoutes(
   const management = registerSessionManagementRoutes(app, {
     file: options.attachmentRoot ? resolve(options.attachmentRoot, "..", "session-management.json") : undefined,
     accountScope: async () => { try { return (await nativeContext()).namespace; } catch { return null; } },
-    observeNativeRead: target => {
-      const signal = AbortSignal.timeout(4_000);
-      return observeSessionReadState({
-        context: () => nativeContext(signal),
-        call: (method, params) => nativeRequest(`/api/codex/${method}`, params, signal),
-      }, target.id);
-    },
+    observeNativeRead: (target, replies) => observeSessionReadState(managementReadOptions(4_000), target.id, replies),
+    verifyNativeRead: (target, observation) => verifyObservedSessionRead(managementReadOptions(2_000), target.id, observation),
     verifyTarget: async target => {
       if (target.kind !== "codex") return;
       const before = await nativeContext();

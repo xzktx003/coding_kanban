@@ -4,6 +4,8 @@ import { SessionStatusIndicator } from "./SessionStatusIndicator";
 import { useCodexStore } from "../codex/stores";
 import { useCCStore } from "../../stores/cc";
 import { useAcpStore } from "../../stores/useAcpStore";
+import { useAgentCenterStore } from "../../stores/useAgentCenterStore";
+import type { ThreadStatus } from "../../bindings/v2";
 import {
   latestUnread,
   sessionKey,
@@ -21,6 +23,7 @@ export type SessionState =
 export function useSessionState(
   kind: SessionKind,
   id: string | null,
+  listedCodexStatus?: ThreadStatus,
 ): SessionState {
   const unread = useSessionAttentionStore((s) =>
     id ? latestUnread(s.receipts[sessionKey(kind, id)]) : null,
@@ -28,7 +31,26 @@ export function useSessionState(
   const completed = useSessionAttentionStore((s) =>
     Boolean(id && s.receipts[sessionKey(kind, id)]?.completed.length),
   );
-  const runtime = useCodexStore(useShallow(s => codexRuntimeState(s, kind === "codex" ? id : null)));
+  const followed = useAgentCenterStore((s) =>
+    !!listedCodexStatus && kind === "codex" && (
+      s.cards.some((card) => card.kind === "codex" && card.id === id) ||
+      (s.detachedCard?.kind === "codex" && s.detachedCard.id === id)
+    ),
+  );
+  const runtime = useCodexStore(useShallow((s) => {
+    const live = codexRuntimeState(s, kind === "codex" ? id : null);
+    if (!listedCodexStatus || kind !== "codex" || !id ||
+        ((followed || s.currentThreadId === id) && live.known))
+      return { running: live.running, pending: live.pending, failed: live.failed };
+    // A sidebar snapshot is display-only. It cannot supply an execution turn
+    // or override a live observation for a followed thread.
+    const running = listedCodexStatus.type === "active";
+    return {
+      running,
+      pending: running && !!listedCodexStatus.activeFlags?.length,
+      failed: listedCodexStatus.type === "systemError",
+    };
+  }));
   const loading = useCCStore((s) =>
     kind === "cc" && id ? s.sessionLoadingMap[id] : false,
   );
@@ -70,12 +92,14 @@ export function SessionStatus({
   kind,
   id,
   compact = false,
+  listedCodexStatus,
 }: {
   kind: SessionKind;
   id: string | null;
   compact?: boolean;
+  listedCodexStatus?: ThreadStatus;
 }) {
-  const state = useSessionState(kind, id);
+  const state = useSessionState(kind, id, listedCodexStatus);
   return <SessionStatusIndicator state={state} compact={compact} />;
 }
 export function UnreadDot({

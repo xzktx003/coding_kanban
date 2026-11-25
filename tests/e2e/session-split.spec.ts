@@ -10,6 +10,111 @@ async function inputTarget(page: Page) {
   });
 }
 
+test("conversation find follows keyboard focus in the other split pane", async ({
+  page,
+}) => {
+  const fixture = await installSessionUxFixture(page, 2);
+  Object.assign(fixture.threads[1], {
+    turns: [
+      {
+        id: "right-reading-turn",
+        status: "completed",
+        startedAt: 1,
+        durationMs: 1,
+        error: null,
+        items: [
+          {
+            type: "agentMessage",
+            id: "right-reading-message",
+            phase: "final_answer",
+            text: "右窗格的独立正文。\n\n".repeat(60) + "右窗格最新消息",
+          },
+        ],
+      },
+    ],
+  });
+  await page.setViewportSize({ width: 1550, height: 950 });
+  await page.goto("/?mode=session", { waitUntil: "domcontentloaded" });
+  const editor = page
+    .locator(".session-codex-composer [contenteditable=true]")
+    .first();
+  await editor.waitFor();
+  await seedSessionUx(page, 2, { sidebarOpen: false });
+  const left = page.locator('[data-codex-transcript-shell="ux-0"]');
+  const right = page.locator('[data-codex-transcript-shell="ux-1"]');
+  const addCard = (id: string) =>
+    page.evaluate(async (id) => {
+      const module = (path: string) =>
+        import(
+          performance
+            .getEntriesByType("resource")
+            .findLast((entry) => new URL(entry.name).pathname === path)?.name ??
+            path
+        );
+      const { useAgentCenterStore } = await module(
+        "/src/session-mode/stores/useAgentCenterStore.ts",
+      );
+      const { useSessionSplitStore } = await module(
+        "/src/session-mode/stores/useSessionSplitStore.ts",
+      );
+      const cwd = "/fixture/项目/very-long-project-path-for-ui-regression";
+      useAgentCenterStore
+        .getState()
+        .addAgentCard(
+          { id, kind: "codex", cwd, preview: id },
+          { activate: id === "ux-0" },
+        );
+      const split = useSessionSplitStore.getState();
+      split.reconcile(
+        id === "ux-0" ? ["codex:ux-0"] : ["codex:ux-0", "codex:ux-1"],
+      );
+      if (id === "ux-1") {
+        split.place("codex:ux-1", split.activeGroupId, "right");
+        useSessionSplitStore.getState().focusKey("codex:ux-0");
+      }
+    }, id);
+  const sources = { name: "查看会话来源", exact: true };
+  await addCard("ux-0");
+  await expect(left.getByRole("button", sources)).toBeVisible();
+  await addCard("ux-1");
+  await expect(right.getByRole("button", sources)).toBeVisible();
+  await expect.poll(() => inputTarget(page)).toBe("ux-0");
+  await editor.fill("只在左窗格的输入草稿");
+
+  await right.getByRole("button", sources).focus();
+  await page.keyboard.press("Control+f");
+  const search = { name: "搜索会话正文", exact: true };
+  await expect(right.getByRole("textbox", search)).toBeFocused();
+  await expect(left.getByRole("textbox", search)).toHaveCount(0);
+  expect(await inputTarget(page)).toBe("ux-0");
+  await expect(editor).toHaveText("只在左窗格的输入草稿");
+  await page.keyboard.press("Escape");
+
+  const rightViewport = right.getByRole("region", { name: "对话", exact: true });
+  const latest = right.getByText("右窗格最新消息", { exact: true });
+  await expect(latest).toBeInViewport();
+  await rightViewport.focus();
+  await page.keyboard.press("PageUp");
+  const jump = right.getByRole("button", { name: "回到最新", exact: true });
+  await expect(jump).toBeVisible();
+  await jump.focus();
+  await page.keyboard.press("Enter");
+  await expect(rightViewport).toBeFocused();
+  await expect(latest).toBeInViewport();
+  expect(await inputTarget(page)).toBe("ux-0");
+  await expect(editor).toHaveText("只在左窗格的输入草稿");
+
+  await editor.focus();
+  await page.keyboard.press("Control+f");
+  await expect(left.getByRole("textbox", search)).toBeFocused();
+  await expect(right.getByRole("textbox", search)).toHaveCount(0);
+  expect(
+    fixture.calls.filter(({ path }) =>
+      /\/turn\/(start|steer|interrupt)$|\/thread\/resume$/.test(path),
+    ),
+  ).toEqual([]);
+});
+
 test("dragging tabs creates nested groups; moving, closing and reload preserve one input destination", async ({
   page,
 }) => {

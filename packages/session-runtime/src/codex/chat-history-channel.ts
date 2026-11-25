@@ -13,7 +13,7 @@ type Fallback = (request: FastifyRequest, reply: FastifyReply) => unknown;
 export type ReadCurrentChatTurn = (
   threadId: string,
   signal: AbortSignal,
-) => Promise<CurrentChatTurn | null>;
+) => Promise<CurrentChatTurn | { awaitingFirstMessage: true } | null>;
 
 async function currentExecution(
   read: ReadCurrentChatTurn | undefined,
@@ -35,6 +35,11 @@ async function currentExecution(
     const current = await Promise.race([requested, cancelled]);
     signal.throwIfAborted();
     if (current === null) return null;
+    if (current && typeof current === "object" && "awaitingFirstMessage" in current) {
+      if (current.awaitingFirstMessage !== true)
+        throw new HttpError(502, "CHAT_HISTORY_INVALID_EXECUTION_STATE");
+      return { awaitingFirstMessage: true } as const;
+    }
     if (
       !current ||
       typeof current.id !== "string" ||
@@ -145,10 +150,10 @@ export function registerChatHistoryChannel(
     const timer = setTimeout(() => controller.abort(), 120_000);
     request.raw.once("aborted", abort);
     reply.raw.once("close", abort);
-    let resolveStarted!: (value: DetailRead) => void;
+    let resolveStarted!: (value: DetailRead | null) => void;
     let rejectStarted!: (error: unknown) => void;
     let finish!: () => void;
-    const started = new Promise<DetailRead>((resolve, reject) => {
+    const started = new Promise<DetailRead | null>((resolve, reject) => {
       resolveStarted = resolve;
       rejectStarted = reject;
     });
@@ -164,6 +169,12 @@ export function registerChatHistoryChannel(
             params.threadId,
             controller.signal,
           );
+          if (currentTurn && "awaitingFirstMessage" in currentTurn) {
+            if (params.cursor !== null)
+              throw new HttpError(409, "CHAT_HISTORY_CURSOR_UNAVAILABLE");
+            resolveStarted(null);
+            return;
+          }
           const reading = await readNativeProjection(
             options,
             {
@@ -208,7 +219,9 @@ export function registerChatHistoryChannel(
       .header("x-content-type-options", "nosniff");
     try {
       const reading = await started;
-      return reply.type("application/json").send(reading.body);
+      return reading
+        ? reply.type("application/json").send(reading.body)
+        : reply.send({ data: [], nextCursor: null });
     } catch (error) {
       return reply
         .code(error instanceof HttpError ? error.statusCode : 502)

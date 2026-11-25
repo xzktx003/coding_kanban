@@ -34,7 +34,8 @@ export function navigateToAgentSession({
     addAgentCard({ kind: 'codex', id: threadId, cwd });
     setCurrentAgentCardId(threadId);
     setView('agent');
-    void codexService.setCurrentThread(threadId);
+    // The selected transcript displays its own history load failure.
+    void codexService.setCurrentThread(threadId).catch(() => undefined);
     return true;
   }
 

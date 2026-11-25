@@ -161,6 +161,38 @@ it("rechecks immediately when the network reconnects and retains the draft", asy
   unmount();
 });
 
+it("a health body that stalls past its deadline recovers and keeps the same draft and outage notice until confirmed", async () => {
+  vi.useFakeTimers();
+  let phase: "healthy" | "stall" | "offline" = "healthy";
+  const fetcher = vi.fn(async (path: string) => {
+    if (path !== "/api/session/health") return { ok: true, json: async () => ({}) };
+    if (phase === "offline") throw new TypeError("Failed to fetch");
+    return { ok: true, json: () => phase === "stall"
+      ? new Promise(() => {}) // Abort does not settle every body reader.
+      : Promise.resolve({ status: "ok", instance: "same-runtime" }),
+    };
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const { unmount } = render(<SessionWorkbench />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+  const draft = screen.getByLabelText("会话草稿");
+  phase = "stall";
+  await act(async () => { await vi.advanceTimersByTimeAsync(42_000); });
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toContain("会话服务连接中断");
+  phase = "offline";
+  await act(async () => {
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(100);
+  });
+  expect(screen.getByRole("alert")).toBe(alert);
+  phase = "healthy";
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByLabelText("会话草稿")).toBe(draft);
+  unmount();
+});
+
 it("shows the remote update in session navigation and switches only when clicked", async () => {
   const onModeChange = vi.fn();
   vi.stubGlobal(

@@ -67,10 +67,12 @@ export function useSessionReadReceipt(
       setReadingEntry((value) => value + 1);
     };
     window.addEventListener("focus", enter);
+    window.addEventListener("online", enter);
     document.addEventListener("visibilitychange", enter);
     window.addEventListener("workbench-mode-changed", enter);
     return () => {
       window.removeEventListener("focus", enter);
+      window.removeEventListener("online", enter);
       document.removeEventListener("visibilitychange", enter);
       window.removeEventListener("workbench-mode-changed", enter);
     };

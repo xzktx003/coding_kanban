@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { CodexThreadManager } from "./CodexThreadManager";
+import { useSessionNameStore } from "@session/stores/useSessionNameStore";
 const api = vi.hoisted(() => ({
   list: vi.fn(),
   remove: vi.fn(),
@@ -48,6 +49,7 @@ const rows = [
   },
 ];
 beforeEach(() => {
+  useSessionNameStore.setState({ names: {}, sources: {}, editRevisions: {} });
   api.list.mockReset();
   api.list.mockResolvedValue({ data: rows, nextCursor: null });
   api.remove.mockReset();
@@ -62,6 +64,25 @@ test("manager displays and searches the renamed title", async () => {
   });
   expect(screen.queryByText("保留失败项")).toBeNull();
   expect(screen.getByText("中文新名称")).toBeTruthy();
+});
+test("searches every project and provider on the native catalog, including unopened pages", async () => {
+  useSessionNameStore.getState().initializeName("codex", "desktop", "旧名称", "native");
+  api.list.mockImplementation(async (params) => ({
+    data: params.searchTerm === "PreRouter" &&
+      params.cwd === null && params.modelProviders?.length === 0
+      ? [{ ...rows[0], id: "desktop", name: "PreRouter", cwd: "/distill" }]
+      : rows,
+    nextCursor: null,
+  }));
+  render(<CodexThreadManager onClose={vi.fn()} />);
+  await screen.findByText("中文新名称");
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索" }), {
+    target: { value: "PreRouter" },
+  });
+  await screen.findByText("PreRouter");
+  expect(screen.queryByText("旧名称")).toBeNull();
+  expect(screen.getByRole("button", { name: "所有项目" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByText("保留失败项")).toBeNull();
 });
 test("partial deletion keeps failed entries and selection available to retry", async () => {
   api.remove.mockImplementation((path: string) =>

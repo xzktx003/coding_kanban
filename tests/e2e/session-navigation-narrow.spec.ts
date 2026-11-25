@@ -53,7 +53,7 @@ test("narrow navigation retains full touch targets, theme and sync actions witho
       await bounds(more, width);
       await bounds(project, width);
       if (width <= 1000)
-        for (const label of ["会话", "终端", "Codex"])
+        for (const label of ["会话", "终端"])
           await bounds(
             nav
               .getByRole("group", { name: "工作模式" })

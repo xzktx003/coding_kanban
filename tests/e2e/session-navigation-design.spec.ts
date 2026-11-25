@@ -234,7 +234,11 @@ test("merged navigation keeps projects, followed sessions and pending status rea
     .getByRole("button", { name: "终端", exact: true })
     .click();
   await expect(page.locator(".session-mode")).toBeHidden();
-  await page.getByRole("link", { name: "会话", exact: true }).click();
+  await page.getByRole("button", { name: "打开会话列表", exact: true }).click();
+  await page.getByRole("dialog", { name: "会话", exact: true })
+    .getByRole("group", { name: "工作模式", exact: true })
+    .getByRole("button", { name: "会话", exact: true })
+    .click();
   await expect(nav).toBeVisible();
   await expect(page.locator('[data-tab-key="codex:ux-1"]')).toHaveAttribute(
     "aria-selected",

@@ -14,6 +14,56 @@ const snapshot = (namespace = "account-a"): SharedSessionManagement => ({
 });
 beforeEach(() => localStorage.clear());
 
+test("targeted native evidence repairs the selected unread receipt without submitting an intent", async () => {
+  const state = snapshot();
+  const target = { namespace: "account-a", kind: "codex" as const, id: "blue-dot" };
+  state.entries.push({
+    ...target, revision: 7, pinRevision: 0, pinned: false,
+    manualUnreadRevision: 0, completed: [{ id: "seen", at: 1 }], read: [],
+  });
+  const posts: string[] = [];
+  const sync = new SessionManagementSync({
+    storage: localStorage,
+    fetch: async (url, init) => {
+      if (init?.method === "GET") return Response.json(state);
+      posts.push(String(url));
+      expect(JSON.parse(String(init?.body))).toEqual({ target, expectedRevision: 7 });
+      state.entries[0] = { ...state.entries[0], revision: 8, read: ["seen"] };
+      state.revision++;
+      return Response.json({ target, outcome: "updated" });
+    },
+  });
+  await sync.syncOnce();
+  sync.requestReadCheck(target.id);
+  await sync.syncOnce();
+  expect(posts).toEqual(["/api/session/management/refresh-read-state"]);
+  expect(sync.pending()).toEqual([]);
+  expect(sync.projection()?.entries[0].read).toEqual(["seen"]);
+  await sync.syncOnce();
+  expect(posts).toHaveLength(1);
+});
+
+test("a busy native read repair gets one bounded retry on the next sync pass", async () => {
+  const state = snapshot();
+  const target = { namespace: "account-a", kind: "codex" as const, id: "busy-read" };
+  state.entries.push({
+    ...target, revision: 7, pinRevision: 0, pinned: false,
+    manualUnreadRevision: 0, completed: [{ id: "seen", at: 1 }], read: [],
+  });
+  const posts: string[] = [];
+  const sync = new SessionManagementSync({
+    storage: localStorage, selectedCodexThread: () => target.id,
+    fetch: async (url, init) => {
+      if (init?.method === "GET") return Response.json(state);
+      posts.push(String(url));
+      return Response.json({ target, outcome: "unresolved", reason: "busy" });
+    },
+  });
+  for (let i = 0; i < 5; i++) await sync.syncOnce();
+  expect(posts).toEqual(Array(2).fill("/api/session/management/refresh-read-state"));
+  expect(sync.pending()).toEqual([]);
+});
+
 test("read-only reconciliation clears an expired intent on another page without fabricating an ACK", async () => {
   const writes: string[] = [];
   const state = snapshot();
@@ -32,7 +82,7 @@ test("read-only reconciliation clears an expired intent on another page without 
   });
   await sync.syncOnce();
   const id = sync.record("codex", "old-read", () => ({
-    type: "read", replyId: "reply", manualUnreadRevision: 0,
+    type: "read", replyId: "reply", manualUnreadRevision: 0, nativeScope: "scope", nativeReadRevision: "revision",
   }));
   const key = MANAGEMENT_OPERATION_PREFIX + id;
   localStorage.setItem(key, JSON.stringify({ ...sync.pending()[0], expiresAt: Date.now() - 1 }));
@@ -45,6 +95,48 @@ test("read-only reconciliation clears an expired intent on another page without 
   expect(localStorage.getItem(key)).toBeNull();
   expect(localStorage.getItem(MANAGEMENT_CONFIRMATION_PREFIX + id)).toBeNull();
   await expect(sync.confirmation(id)).rejects.toThrow(/尚未确认完成/);
+});
+
+test("a saved Codex read without a write proof goes directly to reconciliation even in an open window", async () => {
+  const state = snapshot();
+  const target = { namespace: "account-a", kind: "codex" as const, id: "thread" };
+  state.entries.push({ ...target, revision: 1, pinRevision: 0, pinned: false, manualUnreadRevision: 0,
+    completed: [{ id: "reply", at: 1 }], read: [] });
+  const now = Date.now();
+  const key = MANAGEMENT_OPERATION_PREFIX + "saved-old-read";
+  localStorage.setItem(key, JSON.stringify({
+    operationId: "saved-old-read", windowId: state.operationWindow.id, target,
+    action: { type: "read", replyId: "reply", manualUnreadRevision: 0 },
+    state: "pending", createdAt: now, expiresAt: state.operationWindow.expiresAt,
+  }));
+  const posts: string[] = [];
+  const sync = new SessionManagementSync({
+    storage: localStorage,
+    fetch: async (url, init) => {
+      if (init?.method !== "POST") return Response.json(state);
+      posts.push(String(url));
+      if (!String(url).endsWith("/reconcile")) return Response.json({ ...state, operationStatus: "done" });
+      const { operationId, windowId, target } = JSON.parse(String(init.body));
+      return Response.json({ operationId, windowId, target, outcome: "unresolved", reason: "insufficient-evidence" });
+    },
+  });
+  await sync.syncOnce();
+  expect(posts).toEqual(["/api/session/management/reconcile"]);
+  expect(sync.projection()?.entries[0].read).toEqual([]);
+  expect(sync.pending()[0].state).toBe("blocked");
+});
+
+test("two pages with the same pending Codex read proof share one operation identity", async () => {
+  const fetcher = async () => Response.json(snapshot());
+  const first = new SessionManagementSync({ storage: localStorage, fetch: fetcher });
+  const second = new SessionManagementSync({ storage: localStorage, fetch: fetcher });
+  await Promise.all([first.syncOnce(), second.syncOnce()]);
+  const action = () => ({ type: "read" as const, replyId: "reply", manualUnreadRevision: 0,
+    nativeScope: "scope", nativeReadRevision: "revision" });
+  const operation = first.record("codex", "thread", action);
+  expect(second.record("codex", "thread", action)).toBe(operation);
+  expect(first.pending()).toHaveLength(1);
+  expect(second.record("codex", "thread", () => ({ ...action(), nativeReadRevision: "new" }))).not.toBe(operation);
 });
 
 test("the originating page can read the exact ACK consumed by a second page without posting again", async () => {
@@ -130,7 +222,7 @@ test("account changes quarantine old intentions instead of assigning them to the
     },
   });
   await sync.syncOnce();
-  sync.record("codex", "same-id", () => ({ type: "unread" }));
+  sync.record("codex", "same-id", () => ({ type: "unread", nativeScope: "scope", nativeReadRevision: "revision" }));
   account = "account-b";
   await sync.syncOnce();
   expect(posts).toBe(0);
@@ -159,7 +251,7 @@ test("expired windows and native unknown receipts never silently obtain a new re
     },
   });
   await sync.syncOnce();
-  sync.record("codex", "a", () => ({ type: "unread" }));
+  sync.record("codex", "a", () => ({ type: "unread", nativeScope: "scope", nativeReadRevision: "revision" }));
   unknown = true;
   await sync.syncOnce();
   await sync.syncOnce();
@@ -216,7 +308,7 @@ test("the same snapshot does not repeatedly notify consumers and storage failure
     fetch: async () => new Response(JSON.stringify(value)),
   });
   await broken.syncOnce();
-  expect(() => broken.record("codex", "a", () => ({ type: "unread" }))).toThrow(
+  expect(() => broken.record("codex", "a", () => ({ type: "unread", nativeScope: "scope", nativeReadRevision: "revision" }))).toThrow(
     /保存/,
   );
 });
@@ -263,6 +355,8 @@ test("an older pending automatic read never optimistically overrides a newer man
     type: "read",
     replyId: "reply",
     manualUnreadRevision: 0,
+    nativeScope: "scope",
+    nativeReadRevision: "revision",
   }));
   value = {
     ...value,

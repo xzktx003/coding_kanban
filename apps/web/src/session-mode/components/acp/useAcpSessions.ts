@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useCloseMobileSidebar } from "@session/components/ui/sidebar";
 import {
   type AcpSessionRecord,
   acpDeleteSession,
@@ -23,6 +24,7 @@ import {
  * listing RPC of its own.
  */
 export function useAcpSessions(directory: string) {
+  const closeMobileSidebar = useCloseMobileSidebar();
   const setCwd = useWorkspaceStore((s) => s.setCwd);
   const { sessionId, entries } = useAcpStore();
   const [sessions, setSessions] = useState<AcpSessionRecord[]>([]);
@@ -103,6 +105,7 @@ export function useAcpSessions(directory: string) {
           sessionCwd: original.sessionCwd ?? record.cwd,
           inheritedHistory: null,
         });
+        closeMobileSidebar();
         return;
       }
       const nativeId = (
@@ -115,6 +118,7 @@ export function useAcpSessions(directory: string) {
       if (live?.verified) {
         setCwd(live.cwd || record.cwd);
         openAcpRuntimeOwner(live.key);
+        closeMobileSidebar();
         return;
       }
       useAcpStore.setState({
@@ -129,8 +133,9 @@ export function useAcpSessions(directory: string) {
             listScope.current ?? captureHistorySourceScope("/api/acp/session"),
         },
       });
+      closeMobileSidebar();
     },
-    [setCwd],
+    [closeMobileSidebar, setCwd],
   );
 
   const remove = useCallback(

@@ -4,6 +4,7 @@ import {
   Ellipsis,
   FolderClosed,
   FolderOpen,
+  Loader2,
   ScrollText,
   SquarePen,
   X,
@@ -30,12 +31,14 @@ type Props = {
   onNewAction: (project: string) => void;
   newActionTitle: (projectName: string) => string;
   renderList: (project: string) => React.ReactNode;
+  runningCount?: (project: string) => number;
 };
 
 export function SideBarProjectList({
   onNewAction,
   newActionTitle,
   renderList,
+  runningCount,
 }: Props) {
   const { projects, removeProject, setCwd, projectSyncError } =
     useWorkspaceStore();
@@ -63,84 +66,98 @@ export function SideBarProjectList({
           项目同步待重试
         </p>
       )}
-      {projects.map((project) => (
-        <Collapsible
-          key={project}
-          data-project-path={project}
-          open={isOpen(project)}
-          onOpenChange={(open) => toggleProject(project, open)}
-          className="session-project-group"
-        >
-          <div
-            className="session-project-heading"
-            title={project}
+      {projects.map((project) => {
+        const activeCount = runningCount?.(project) ?? 0;
+        return (
+          <Collapsible
+            key={project}
+            data-project-path={project}
+            open={isOpen(project)}
+            onOpenChange={(open) => toggleProject(project, open)}
+            className="session-project-group"
           >
-            <CollapsibleTrigger className="flex min-w-0 flex-1 items-center gap-2 text-left">
-              {isOpen(project) ? (
-                <FolderOpen
-                  className={`h-3.5 w-3.5 shrink-0 transition-transform`}
-                />
-              ) : (
-                <FolderClosed
-                  className={`h-3.5 w-3.5 shrink-0 transition-transform`}
-                />
-              )}
-              <span className="truncate font-medium">
-                {getFilename(project) || project}
-              </span>
-              {isOpen(project) ? (
-                <ChevronDown
-                  className={`h-3.5 w-3.5 shrink-0 transition-opacity `}
-                />
-              ) : (
-                <ChevronRight
-                  className={`h-3.5 w-3.5 shrink-0 transition-opacity `}
-                />
-              )}
-            </CollapsibleTrigger>
-
-            {/* Remove/Instructions edit the desktop's own project list, so a
-                phone — which only mirrors it — does not offer them. */}
-            {!isPhone() && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    title={`项目操作：${getFilename(project) || project}`}
-                    aria-label={`项目操作：${getFilename(project) || project}`}
-                    className="session-project-action shrink-0"
-                  >
-                    <Ellipsis />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => removeProject(project)}>
-                    <X /> 从项目列表移除
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() => openAgentInstructions(project)}
-                  >
-                    <ScrollText /> 项目指令
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              title={newActionTitle(getFilename(project) || project)}
-              onClick={() => onNewAction(project)}
-              className="session-project-action shrink-0"
+            <div
+              className="session-project-heading"
+              title={project}
             >
-              <SquarePen />
-            </Button>
-          </div>
+              <CollapsibleTrigger className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                {isOpen(project) ? (
+                  <FolderOpen
+                    className={`h-3.5 w-3.5 shrink-0 transition-transform`}
+                  />
+                ) : (
+                  <FolderClosed
+                    className={`h-3.5 w-3.5 shrink-0 transition-transform`}
+                  />
+                )}
+                <span className="truncate font-medium">
+                  {getFilename(project) || project}
+                </span>
+                {isOpen(project) ? (
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 shrink-0 transition-opacity `}
+                  />
+                ) : (
+                  <ChevronRight
+                    className={`h-3.5 w-3.5 shrink-0 transition-opacity `}
+                  />
+                )}
+              </CollapsibleTrigger>
 
-          <CollapsibleContent className="session-project-sessions">{renderList(project)}</CollapsibleContent>
-        </Collapsible>
-      ))}
+              {activeCount > 0 && (
+                <span
+                  className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
+                  role="img"
+                  aria-label={`${activeCount} 个会话运行中或待处理`}
+                  title={`${activeCount} 个会话运行中或待处理`}
+                >
+                  <Loader2 size={13} className="session-status-spin" />
+                  {activeCount}
+                </span>
+              )}
+              {/* Remove/Instructions edit the desktop's own project list, so a
+                  phone — which only mirrors it — does not offer them. */}
+              {!isPhone() && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      title={`项目操作：${getFilename(project) || project}`}
+                      aria-label={`项目操作：${getFilename(project) || project}`}
+                      className="session-project-action shrink-0"
+                    >
+                      <Ellipsis />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onClick={() => removeProject(project)}>
+                      <X /> 从项目列表移除
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => openAgentInstructions(project)}
+                    >
+                      <ScrollText /> 项目指令
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                title={newActionTitle(getFilename(project) || project)}
+                onClick={() => onNewAction(project)}
+                className="session-project-action shrink-0"
+              >
+                <SquarePen />
+              </Button>
+            </div>
+
+            <CollapsibleContent className="session-project-sessions">{renderList(project)}</CollapsibleContent>
+          </Collapsible>
+        );
+      })}
 
       {/* The phone's home screen says this itself, with a retry. */}
       {projects.length === 0 && !isPhone() && (

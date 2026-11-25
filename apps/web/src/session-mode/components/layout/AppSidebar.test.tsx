@@ -32,7 +32,10 @@ vi.mock("@session/components/pairing/DesktopDrawer", () => ({
 vi.mock("@session/hooks", () => ({
   useTrafficLightConfig: () => ({ isMacos: false }),
 }));
-vi.mock("@session/hooks/runtime", () => ({ isPhone: () => false }));
+vi.mock("@session/hooks/runtime", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@session/hooks/runtime")>(),
+  isPhone: () => false,
+}));
 vi.mock("@session/features/UpdateIndicator", () => ({
   UpdateIndicator: () => null,
 }));

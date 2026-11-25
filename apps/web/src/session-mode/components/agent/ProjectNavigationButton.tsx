@@ -9,6 +9,11 @@ import {
 import { useLayoutStore } from "@session/stores/useLayoutStore";
 import { useIsMobile } from "@session/hooks/use-mobile";
 import { isSecondaryPage } from "@session/services/sessionPageHistory";
+import {
+  cancelProjectSidebarOpen,
+  requestProjectSidebarOpen,
+} from "@session/services/sessionProjectSidebar";
+import { useSessionInteractionVisible } from "@session/session-dom";
 import { useEffect, useRef } from "react";
 import { useSidebar } from "../ui/sidebar";
 import { useWorkspaceStore } from "@session/stores/useWorkspaceStore";
@@ -36,21 +41,28 @@ export function ProjectNavigationButton({
 
 function GlobalProjectNavigationButton() {
   const mobile = useIsMobile();
+  const visible = useSessionInteractionVisible();
+  const opener = useRef<HTMLButtonElement>(null);
   const open = useLayoutStore((s) => s.isSidebarOpen);
   const view = useLayoutStore((s) => s.view);
   const expanded = !mobile && open && !isSecondaryPage(view);
   const label = expanded ? "收起项目列表" : "展开项目列表";
   const Icon = expanded ? PanelLeftClose : PanelLeftOpen;
+  useEffect(() => {
+    const trigger = opener.current;
+    if (visible && trigger) return () => cancelProjectSidebarOpen(trigger);
+  }, [visible]);
   return (
     <button
+      ref={opener}
       type="button"
       className="session-top-icon session-global-projects"
       aria-label={label}
       aria-expanded={expanded}
       title={label}
-      onClick={() => {
+      onClick={(event) => {
         if (expanded) useLayoutStore.getState().setSidebarOpen(false);
-        else window.dispatchEvent(new Event("session-open-projects"));
+        else requestProjectSidebarOpen(event.currentTarget);
       }}
     >
       <Icon size={17} aria-hidden="true" />

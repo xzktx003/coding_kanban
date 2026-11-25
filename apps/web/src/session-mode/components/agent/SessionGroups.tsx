@@ -74,15 +74,16 @@ function GroupView({
       data-session-group={group.id}
       data-group-active={focused}
       className="session-window-group"
-      onClick={() => {
-        if (card && !focused && window.getSelection()?.isCollapsed !== false)
-          void selectTab(card);
-      }}
     >
       <SessionTabs groupId={group.id} />
       <div
         className="session-window-body"
         data-session-group-body
+        onClick={() => {
+          // The tab strip handles selection and background actions itself.
+          if (card && !focused && window.getSelection()?.isCollapsed !== false)
+            void selectTab(card);
+        }}
         onDragOver={(e) => {
           if (!sessionTabDrag.key) return;
           e.preventDefault();
@@ -211,7 +212,7 @@ function SplitNode({
     </ResizablePanelGroup>
   );
 }
-export function SessionGroups() {
+export function SessionGroups({ inert }: { inert?: boolean }) {
   const drag = useSessionSplitDrag();
   const tabs = useAgentCenterStore();
   const layout = useSessionSplitStore();
@@ -237,6 +238,7 @@ export function SessionGroups() {
   return (
     <div
       className="session-split-workspace"
+      inert={inert}
       ref={drag.root}
       onPointerDownCapture={drag.start}
     >

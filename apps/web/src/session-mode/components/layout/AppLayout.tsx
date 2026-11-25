@@ -3,7 +3,11 @@ import { requestSessionNavigation } from "../../services/sessionNavigationGuard"
 import { SessionSecondaryHeader } from "./SessionSecondaryHeader";
 import { SessionPageNavigation } from "./SessionPageNavigation";
 import { isSecondaryPage } from "../../services/sessionPageHistory";
-import { listenInSessionMode } from "@session/session-dom";
+import {
+  isSessionInteractionVisible,
+  listenInSessionMode,
+} from "@session/session-dom";
+import { takeProjectSidebarOpener } from "@session/services/sessionProjectSidebar";
 import { Component, lazy, Suspense, useEffect, useRef, type ReactNode } from "react";
 import type { ImperativePanelHandle } from "react-resizable-panels";
 import { DeferredAppSidebar, DeferredRightPanel } from "./DeferredLayoutPanels";
@@ -86,6 +90,7 @@ function LayoutContent({ mainContent }: { mainContent: React.ReactNode }) {
     !isMobile;
   const hasInitializedMobileLayoutRef = useRef(false);
   const { setOpenMobile, openMobile } = useSidebar();
+  const projectDrawerVisible = isMobile && openMobile;
   const projectOpener = useRef<HTMLElement | null>(null);
   const wasDrawerOpen = useRef(false);
   const wasSidebarOpen = useRef(isSidebarOpen);
@@ -94,20 +99,44 @@ function LayoutContent({ mainContent }: { mainContent: React.ReactNode }) {
       document.querySelector<HTMLButtonElement>('.session-global-projects')?.focus();
     wasSidebarOpen.current=isSidebarOpen;
   }, [isSidebarOpen,isMobile]);
-  useEffect(() => listenInSessionMode(window, 'session-open-projects', () => requestSessionNavigation(() => {
-    useLayoutStore.setState({ view: 'agent' });
-    projectOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (isMobile) setOpenMobile(true);
-    else setSidebarOpen(true);
-  })), [isMobile, setOpenMobile, setSidebarOpen]);
   useEffect(() => {
-    if (wasDrawerOpen.current && !openMobile) requestAnimationFrame(()=>{
+    const openProjects = (opener: HTMLElement | null) => {
+      requestSessionNavigation(() => {
+        if (!isSessionInteractionVisible()) return;
+        useLayoutStore.setState({ view: "agent" });
+        projectOpener.current = opener;
+        if (isMobile) setOpenMobile(true);
+        else setSidebarOpen(true);
+      });
+    };
+    const unsubscribe = listenInSessionMode(
+      window,
+      "session-open-projects",
+      () => {
+        const active = document.activeElement;
+        openProjects(
+          takeProjectSidebarOpener() ??
+            (active instanceof HTMLElement ? active : null),
+        );
+      },
+    );
+    const pending = takeProjectSidebarOpener();
+    if (pending && isSessionInteractionVisible()) openProjects(pending);
+    return unsubscribe;
+  }, [isMobile, setOpenMobile, setSidebarOpen]);
+  useEffect(() => {
+    const restoreFocus =
+      wasDrawerOpen.current && !projectDrawerVisible && isMobile;
+    wasDrawerOpen.current = projectDrawerVisible;
+    if (!restoreFocus) return;
+    const frame = requestAnimationFrame(() => {
+      if (!isSessionInteractionVisible()) return;
       const target = projectOpener.current;
       if (target?.isConnected) target.focus();
       else document.querySelector<HTMLButtonElement>(".session-global-projects")?.focus();
     });
-    wasDrawerOpen.current = openMobile;
-  }, [openMobile]);
+    return () => cancelAnimationFrame(frame);
+  }, [isMobile, projectDrawerVisible]);
 
   useEdgeSwipe({ onSwipeRight: () => setOpenMobile(true), enabled: isMobile });
 

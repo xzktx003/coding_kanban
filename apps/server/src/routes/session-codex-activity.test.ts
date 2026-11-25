@@ -36,9 +36,9 @@ function fixture() {
       options,
       body: JSON.parse(String(options.body)),
     });
-    return Response.json(
-      String(url).endsWith("/metadata") ? data.metadata : data.latest,
-    );
+    return String(url).endsWith("/metadata")
+      ? Response.json(data.metadata)
+      : Response.json(data.latest, { status: data.latestStatus ?? 200 });
   };
   const app = Fastify();
   registerSessionCodexActivityRoutes(app, {
@@ -111,6 +111,42 @@ test("empty new idle thread has null activity turn; optional native timestamps r
       (await readSessionCodexActivity(origin, f.fetcher, threadId)).turn,
       { id: "old", status: "completed", startedAt: null },
     );
+  } finally {
+    await f.app.close();
+  }
+});
+test("the exact pre-first-message response is known idle activity", async () => {
+  const f = fixture();
+  f.data.metadata.thread.status = { type: "idle" };
+  f.data.metadata.thread.preview = "";
+  f.data.latestStatus = 500;
+  f.data.latest = {
+    error: `thread ${threadId} is not materialized yet; thread/turns/list is unavailable before first user message`,
+  };
+  const read = () => f.app.inject({
+    method: "POST", url: "/api/session/codex/activity", payload: { threadId },
+  });
+  try {
+    let result = await read();
+    assert.equal(result.statusCode, 200, result.body);
+    assert.deepEqual(result.json(), { threadId, status: { type: "idle" }, turn: null });
+    f.data.latest.error = f.data.latest.error.replace(threadId, "another-thread");
+    result = await read();
+    assert.equal(result.statusCode, 503);
+    f.data.latest.error = f.data.latest.error.replace("another-thread", threadId);
+    f.data.metadata.thread.status = { type: "active", activeFlags: [] };
+    assert.equal((await read()).statusCode, 503);
+    f.data.metadata.thread.status = { type: "idle" };
+    f.data.metadata.thread.preview = "already sent";
+    assert.equal((await read()).statusCode, 503);
+    f.data.metadata.thread.preview = "";
+    f.data.latest = { error: "upstream crashed" };
+    assert.equal((await read()).statusCode, 503);
+    f.data.latestStatus = 200;
+    f.data.latest = { data: [running] };
+    result = await read();
+    assert.equal(result.statusCode, 200);
+    assert.deepEqual(result.json().turn, running);
   } finally {
     await f.app.close();
   }

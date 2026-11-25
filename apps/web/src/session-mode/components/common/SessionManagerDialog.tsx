@@ -15,12 +15,14 @@ type AgentTab = "cc" | "codex";
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onSessionOpened?: () => void;
   defaultTab?: AgentTab;
 }
 
 export function SessionManagerDialog({
   open,
   onOpenChange,
+  onSessionOpened,
   defaultTab = "cc",
 }: Props) {
   const [activeTab, setActiveTab] = useState<AgentTab>(defaultTab);
@@ -29,6 +31,11 @@ export function SessionManagerDialog({
   useEffect(() => {
     if (open) setActiveTab(defaultTab);
   }, [open, defaultTab]);
+
+  const closeAfterSelection = () => {
+    onOpenChange(false);
+    onSessionOpened?.();
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -57,9 +64,9 @@ export function SessionManagerDialog({
 
         <div className="flex flex-col flex-1 min-h-0 px-4 pb-4 pt-3">
           {activeTab === "cc" ? (
-            <CCSessionManager open={open} onClose={() => onOpenChange(false)} />
+            <CCSessionManager open={open} onClose={closeAfterSelection} />
           ) : (
-            <CodexThreadManager onClose={() => onOpenChange(false)} />
+            <CodexThreadManager onClose={closeAfterSelection} />
           )}
         </div>
       </DialogContent>

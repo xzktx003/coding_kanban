@@ -5,6 +5,7 @@ import type {
   SessionManagementEntry,
   SharedSessionManagement,
 } from "@agent-orchestrator/shared";
+import type { EventEnvelope } from "../lib/eventStream";
 import { usePinStore, type PinnedItem } from "../stores/usePinStore";
 import {
   useSessionAttentionStore,
@@ -15,11 +16,18 @@ import {
   MANAGEMENT_OPERATION_PREFIX,
 } from "./sessionManagementSync";
 
+type ManagementReviewRow = {
+  operationId: string;
+  threadId: string;
+  type: SessionManagementAction["type"];
+  error?: string;
+};
 export const useSessionManagementSyncStatus = create<{
   pending: number;
   blocked: number;
+  review: ManagementReviewRow[];
   error?: string;
-}>(() => ({ pending: 0, blocked: 0 }));
+}>(() => ({ pending: 0, blocked: 0, review: [] }));
 let active: SessionManagementSync | undefined;
 let publishing = false;
 let wake: ((refreshEvidence?: boolean) => void) | undefined;
@@ -31,6 +39,7 @@ export interface SessionReadProof {
   replyId: string;
   revision: string;
   scope: string;
+  alreadyRead?: true;
 }
 const readProofs = new Map<string, SessionReadProof>();
 const key = (kind: string, id: string) => `${kind}:${id}`;
@@ -55,6 +64,8 @@ export async function setSharedSessionPin(
   const namespace = snapshot?.namespaces[item.kind];
   if (!sync || !namespace)
     throw new Error("尚未确认共享管理状态，请连接后重试");
+  if (item.namespace && item.namespace !== namespace)
+    throw new Error("置顶记录属于另一个会话范围，请刷新置顶列表后重试");
   let expectedRevision = 0;
   const operationId = sync.record(item.kind, item.id, (entry) => {
     const revision = entry?.pinRevision ?? 0;
@@ -130,6 +141,7 @@ export async function prepareVisibleSessionRead(
     replyId,
     revision: value.revision as string,
     scope: value.scope as string,
+    ...(value.alreadyRead === true ? { alreadyRead: true as const } : {}),
   };
 }
 export function withVisibleSessionReadProof<T>(
@@ -148,6 +160,10 @@ export function withVisibleSessionReadProof<T>(
     (!proof || proof.threadId !== id || proof.namespace !== namespace)
   )
     return;
+  if (kind === "codex" && active && proof?.alreadyRead) {
+    notifySessionReadStateChanged(id);
+    return;
+  }
   const target = key(kind, id);
   // Confirmed absence of a Codex namespace is local-only. A supplied proof
   // must not be retained or uploaded as a native read.
@@ -288,6 +304,7 @@ const sameReceipt = (a: ReplyReceipt | undefined, b: ReplyReceipt) =>
 export function startSessionManagementSync(
   fetcher: typeof fetch = fetch,
   pollMs = 3000,
+  selectedCodexThread?: () => string | null,
 ) {
   if (active) return () => {};
   let stopped = false;
@@ -312,25 +329,43 @@ export function startSessionManagementSync(
   const status = (error?: string) => {
     let pending = 0,
       blocked = 0;
+    let review: ManagementReviewRow[] = [];
     try {
       const operations = sync.pending();
+      const unresolved = operations.filter((op) => op.state !== "pending");
       pending = operations.length;
-      blocked = operations.filter((op) => op.state !== "pending").length;
-      error ??= operations.find((op) => op.state !== "pending")?.error;
+      blocked = unresolved.length;
+      review = unresolved.slice(0, 10).map(op => {
+        const namespace = lastNamespaces?.[op.target.kind];
+        const reason = namespace === null
+          ? "暂时无法核实原账号，已保留旧操作"
+          : namespace !== undefined && namespace !== op.target.namespace
+            ? "账号范围已变化，已保留旧操作"
+            : op.error;
+        return { operationId: op.operationId, threadId: op.target.id, type: op.action.type, error: reason };
+      });
+      error ??= review[0]?.error;
     } catch (e) {
       error = e instanceof Error ? e.message : "管理操作记录无法读取";
     }
     const previous = useSessionManagementSyncStatus.getState();
+    const sameReview = review.length === previous.review.length && review.every((row, index) => {
+      const old = previous.review[index];
+      return old.operationId === row.operationId && old.threadId === row.threadId &&
+        old.type === row.type && old.error === row.error;
+    });
     if (
       previous.pending !== pending ||
       previous.blocked !== blocked ||
-      previous.error !== error
+      previous.error !== error ||
+      !sameReview
     )
-      useSessionManagementSyncStatus.setState({ pending, blocked, error });
+      useSessionManagementSyncStatus.setState({ pending, blocked, error, review: sameReview ? previous.review : review });
   };
   const sync = new SessionManagementSync({
     storage: localStorage,
     fetch: fetcher,
+    selectedCodexThread,
     error: (message) => status(message),
     success: () => status(),
     apply(snapshot) {
@@ -454,6 +489,7 @@ export function startSessionManagementSync(
         if (!previous?.completed.some((r) => r.id === reply.id))
           record(kind, id, () => ({ type: "complete", replyId: reply.id }));
       if (
+        kind !== "codex" &&
         (receipt.manualUnreadRevision ?? 0) >
         (previous?.manualUnreadRevision ?? 0)
       )
@@ -465,14 +501,14 @@ export function startSessionManagementSync(
         .at(-1);
       if (added) {
         const proof = readProofs.get(target);
-        if (proof && proof.replyId !== added.id) continue;
+        // Store changes can come from cache hydration or another page. A Codex
+        // read only becomes a shared intent with proof from this visible reply.
+        if (kind === "codex" && (proof?.threadId !== id || proof.replyId !== added.id)) continue;
         record(kind, id, () => ({
           type: "read",
           replyId: added.id,
           manualUnreadRevision: receipt.manualUnreadRevision ?? 0,
-          ...(proof
-            ? { nativeReadRevision: proof.revision, nativeScope: proof.scope }
-            : {}),
+          ...nativeReadFields(proof),
         }));
       }
     }
@@ -535,8 +571,22 @@ export function startSessionManagementSync(
   return stop;
 }
 export const retrySessionManagementSync = () => wake?.(true);
+export function notifySessionReadStateChanged(threadId: string) {
+  try {
+    if (active?.requestReadCheck(threadId)) wake?.();
+  } catch {
+    wake?.(); // The next sync reports an unreadable local journal.
+  }
+}
+export function handleSessionManagementEvent(event: EventEnvelope) {
+  if (event.event !== "codex:notification") return;
+  const notice = event.payload as { method?: string; params?: { threadId?: unknown } } | null;
+  if ((notice?.method === "thread/readState/changed" || notice?.method === "turn/completed" ||
+      notice?.method === "thread/archived" || notice?.method === "thread/unarchived") &&
+      typeof notice.params?.threadId === "string")
+    notifySessionReadStateChanged(notice.params.threadId);
+}
 export const isSharedSessionManagementActive = () => active !== undefined;
-export const pendingSessionManagementOperations = () => active?.pending() ?? [];
 export const dismissSessionManagementOperation = (operationId: string) => {
   active?.dismiss(operationId);
   wake?.();

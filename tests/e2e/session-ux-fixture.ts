@@ -271,6 +271,8 @@ export async function installSessionUxFixture(
     else if (path.endsWith("/subagents/roles")) json = { roles: [] };
     else if (path.endsWith("/subagents/stop"))
       json = { results: body?.targets ?? [] };
+    else if (path.endsWith("/thread/loaded/list"))
+      json = { data: [], nextCursor: null };
     else if (path.endsWith("/thread/list")) {
       if (listError) {
         await route.fulfill({

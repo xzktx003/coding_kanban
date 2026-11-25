@@ -7,6 +7,7 @@ import { useAcpStore } from "@session/stores/useAcpStore";
 import { useAgentCenterStore } from "@session/stores/useAgentCenterStore";
 import { useAgentSettingsStore } from "@session/stores/useAgentSettingsStore";
 import { useSubagentStore } from "@session/features/subagents/store";
+import { useNarrowContainer } from "@session/hooks/useNarrowContainer";
 import { AgentComposer } from "./AgentComposer";
 import {
   useRestoreSessionTabs,
@@ -52,6 +53,7 @@ function AgentSession() {
 }
 
 export default function AgentView() {
+  const { ref: viewRef, isNarrow } = useNarrowContainer(640);
   useRestoreSessionTabs();
   const { closeTab } = useSessionTabActions();
   const { selectedAgent } = useAgentSettingsStore();
@@ -59,7 +61,13 @@ export default function AgentView() {
     useShallow((s) => ({ currentThreadId: s.currentThreadId })),
   );
   const { activeSessionId } = useCCStore();
-  const { active: acpActive, connectionId: acpConnectionId } = useAcpStore();
+  const { acpActive, acpConnectionId, hasAcpHistory } = useAcpStore(
+    useShallow((state) => ({
+      acpActive: state.active,
+      acpConnectionId: state.connectionId,
+      hasAcpHistory: Boolean(state.inheritedHistory),
+    })),
+  );
   const {
     cards: sharedCards,
     detachedCard,
@@ -81,21 +89,29 @@ export default function AgentView() {
   const subagentOpen = useSubagentStore(
     (s) => !!subagentRoot && s.panelRoot === subagentRoot,
   );
+  const subagentOverlay = isNarrow && subagentOpen;
   const subagentDock = subagentOpen ? (
-    <aside className="session-subagent-dock" aria-label="子智能体">
+    <aside
+      className="session-subagent-dock"
+      aria-label="子智能体"
+      data-subagent-overlay={subagentOverlay || undefined}
+    >
       <Suspense fallback={null}>
         <SubagentPanel />
       </Suspense>
     </aside>
   ) : null;
   const noActiveSession = acpActive
-    ? !acpConnectionId
+    ? !acpConnectionId && !hasAcpHistory
     : selectedAgent === "codex"
       ? !currentThreadId
       : !activeSessionId;
 
   return (
-    <div className="session-agent-view flex flex-col min-h-0 h-full">
+    <div
+      ref={viewRef}
+      className="session-agent-view flex flex-col min-h-0 h-full"
+    >
       <AcpRuntimeOwners />
       {acpActive && (
         <Suspense fallback={null}>
@@ -104,11 +120,11 @@ export default function AgentView() {
       )}
       {!acpActive && cardsViewMode === "solo" ? (
         <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-          <div className="flex flex-1 min-h-0 overflow-hidden">
-            <SessionGroups />
+          <div className="relative flex flex-1 min-h-0 overflow-hidden">
+            <SessionGroups inert={subagentOverlay} />
             {subagentDock}
           </div>
-          <div className="shrink-0 flex justify-center border-t">
+          <div className="session-agent-composer shrink-0 flex justify-center border-t">
             <div className="session-composer-width w-full">
               <Suspense fallback={null}>
                 <AgentComposer />
@@ -121,9 +137,12 @@ export default function AgentView() {
         cards.length > 0 &&
         cardsViewMode !== "solo" ? (
         <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-          <div className="flex flex-1 min-h-0 overflow-hidden">
+          <div className="relative flex flex-1 min-h-0 overflow-hidden">
             <Suspense fallback={null}>
-              <div className="flex-1 min-h-0 overflow-y-auto p-2">
+              <div
+                className="session-card-list flex-1 min-h-0 overflow-y-auto p-2"
+                inert={subagentOverlay}
+              >
                 {cardsViewMode === "grid" && (
                   // flex-wrap (not CSS grid) so each card's manually-resized width/height
                   // (see useCardResize) can take effect independently, Ghostty-pane style.
@@ -171,7 +190,7 @@ export default function AgentView() {
             {subagentDock}
           </div>
 
-          <div className="shrink-0 flex justify-center border-t">
+          <div className="session-agent-composer shrink-0 flex justify-center border-t">
             <div className="session-composer-width w-full">
               <Suspense fallback={null}>
                 <AgentComposer />
@@ -195,8 +214,11 @@ export default function AgentView() {
       ) : (
         <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
           {/* Stable solo tree: adding a task card must not remount the transcript. */}
-          <div className="flex flex-1 min-h-0 overflow-hidden">
-            <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div className="relative flex flex-1 min-h-0 overflow-hidden">
+            <div
+              className="flex-1 flex flex-col min-h-0 overflow-hidden"
+              inert={subagentOverlay}
+            >
               <Suspense fallback={null}>
                 <AgentSession />
               </Suspense>
@@ -204,7 +226,7 @@ export default function AgentView() {
             {subagentDock}
           </div>
 
-          <div className="shrink-0 flex justify-center">
+          <div className="session-agent-composer shrink-0 flex justify-center">
             <div className="session-composer-width w-full">
               <Suspense fallback={null}>
                 <AgentComposer />

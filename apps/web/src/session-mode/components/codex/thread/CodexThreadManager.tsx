@@ -14,14 +14,22 @@ import {
 import { Button } from "@session/components/ui/button";
 import { Checkbox } from "@session/components/ui/checkbox";
 import { ScrollArea } from "@session/components/ui/scroll-area";
+import { SessionLoadMore } from "@session/components/common/SessionLoadMore";
+import { SessionStatus } from "@session/components/common/SessionStatus";
 import { useToast } from "@session/components/ui/use-toast";
 import { deleteFile, listThreads } from "@session/services/apiAdapt";
 import { codexService } from "@session/services/codexService";
 import { useAgentCenterStore, useLayoutStore } from "@session/stores";
 import { useWorkspaceStore } from "@session/stores/useWorkspaceStore";
+import { requestTimeout } from "@session/lib/requestTimeout";
+import { useAcpStore } from "@session/stores/useAcpStore";
+import { useAgentSettingsStore } from "@session/stores/useAgentSettingsStore";
+import {
+  captureNativeExecutionScope,
+  isNativeExecutionScopeCurrent,
+} from "@session/services/nativeTurnExecutionProof";
 import { formatThreadAge } from "@session/utils/formatThreadAge";
 import { getFilename } from "@session/utils/getFilename";
-import { modelProviders } from "../constants";
 
 interface CodexThreadManagerProps {
   onClose: () => void;
@@ -39,16 +47,23 @@ export function CodexThreadManager({ onClose }: CodexThreadManagerProps) {
   );
   const { sortKey } = useThreadListStore();
   const { cwd, setCwd } = useWorkspaceStore();
-  const { setView } = useLayoutStore();
+  const { setView, setActiveSidebarTab } = useLayoutStore();
   const { addAgentCard, setCurrentAgentCardId } = useAgentCenterStore();
   const names = useSessionNameStore((s) => s.names);
-  const nameOf = (thread: Thread) =>
-    names[`codex:${thread.id}`] ?? thread.name ?? thread.preview ?? thread.id;
+  const nameSources = useSessionNameStore((s) => s.sources);
+  const nameOf = (thread: Thread) => {
+    const key = `codex:${thread.id}`;
+    if (nameSources[key] === "manual" && names[key]) return names[key];
+    return thread.name?.trim() || names[key] || thread.preview || thread.id;
+  };
   const [error, setError] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
   const requestRef = useRef(0);
+  const controller = useRef<AbortController | null>(null);
+  const pagePending = useRef(false);
+  const seenCursors = useRef(new Set<string>());
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [pendingDeleteItems, setPendingDeleteItems] = useState<Thread[] | null>(
@@ -64,7 +79,11 @@ export function CodexThreadManager({ onClose }: CodexThreadManagerProps) {
   // whole list, so the existing rows stay mounted while more load in.
   const [loadingMore, setLoadingMore] = useState(false);
   // Whether to filter by the current workspace cwd, or show threads from all cwds.
-  const [scopeToCwd, setScopeToCwd] = useState(true);
+  const [scopeToCwd, setScopeToCwd] = useState(false);
+  const searchTerm = search.trim();
+  const targetCwd = scopeToCwd ? cwd : null;
+  const browseKey = JSON.stringify([targetCwd, sortKey]);
+  const browse = useRef<{ key: string; threads: Thread[] } | null>(null);
   // Sentinel element at the bottom of the list; observed to auto-trigger
   // loading the next page instead of requiring a "Load more" click.
   const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -80,7 +99,10 @@ export function CodexThreadManager({ onClose }: CodexThreadManagerProps) {
       preview: thread.preview,
       cwd: targetCwd,
     });
-    setCurrentAgentCardId(thread.id);
+    setCurrentAgentCardId(thread.id, "codex");
+    useAcpStore.getState().setActive(false);
+    useAgentSettingsStore.getState().setSelectedAgent("codex");
+    setActiveSidebarTab("codex");
     setView("agent");
     onClose();
     await codexService.setCurrentThread(thread.id);
@@ -90,57 +112,85 @@ export function CodexThreadManager({ onClose }: CodexThreadManagerProps) {
   // scoped to the current workspace cwd. Resets the list unless appending.
   const fetchThreads = useCallback(
     async (cursor: string | null, append: boolean) => {
+      if (append && (pagePending.current || !cursor)) return;
       const request = append ? requestRef.current : ++requestRef.current;
+      const scope = captureNativeExecutionScope();
+      controller.current?.abort();
+      const current = new AbortController();
+      controller.current = current;
+      const deadline = requestTimeout(current.signal, 15_000);
+      pagePending.current = append;
       if (append) setLoadingMore(true);
       else {
+        seenCursors.current.clear();
         setLoading(true);
         setLoadingMore(false);
+        setNextCursor(null);
+        setPageError(null);
       }
       append ? setPageError(null) : setError(null);
       try {
         const params: ThreadListParams = {
           cursor,
           limit: PAGE_SIZE,
-          modelProviders: modelProviders,
+          modelProviders: [],
           archived: false,
           sortKey,
-          cwd: scopeToCwd ? cwd : null,
+          cwd: targetCwd,
+          ...(searchTerm ? { searchTerm } : {}),
           useStateDbOnly: true,
         };
-        const response = await listThreads(params);
-        if (request !== requestRef.current) return;
-        setThreads((prev) =>
-          append
-            ? [
-                ...prev,
-                ...response.data.filter(
-                  (thread) =>
-                    !prev.some((existing) => existing.id === thread.id),
-                ),
-              ]
-            : response.data,
-        );
+        const response = await listThreads(params, {
+          signal: deadline.signal,
+          suppressToast: true,
+        });
+        if (request !== requestRef.current || current.signal.aborted ||
+            !isNativeExecutionScopeCurrent(scope)) return;
+        if (deadline.signal.aborted) throw deadline.signal.reason;
+        if (response.nextCursor &&
+            (response.nextCursor === cursor || seenCursors.current.has(response.nextCursor)))
+          throw new Error("会话列表返回了重复分页游标，请重试");
+        if (cursor) seenCursors.current.add(cursor);
+        const rows = response.data.filter((thread) => !targetCwd || thread.cwd === targetCwd);
+        setThreads((prev) => {
+          const byId = new Map((append ? prev : []).map((thread) => [thread.id, thread]));
+          for (const thread of rows) byId.set(thread.id, thread);
+          const merged = [...byId.values()];
+          if (!searchTerm) browse.current = { key: browseKey, threads: merged };
+          return merged;
+        });
         setNextCursor(response.nextCursor ?? null);
       } catch (error) {
-        if (request !== requestRef.current) return;
+        if (request !== requestRef.current || current.signal.aborted ||
+            !isNativeExecutionScopeCurrent(scope)) return;
         const message = error instanceof Error ? error.message : String(error);
         append ? setPageError(message) : setError(message);
       } finally {
+        deadline.dispose();
         if (request === requestRef.current) {
+          pagePending.current = false;
           append ? setLoadingMore(false) : setLoading(false);
         }
       }
     },
-    [cwd, sortKey, scopeToCwd],
+    [browseKey, searchTerm, sortKey, targetCwd],
   );
 
-  // Reload from the first page whenever cwd scope or sort changes.
+  // A shorter query must not publish after a newer query or project switch.
   useEffect(() => {
-    void fetchThreads(null, false);
+    setLoading(true);
+    setSelectedIds(new Set());
+    setPendingDeleteItems(null);
+    setNextCursor(null);
+    setError(null);
+    setPageError(null);
+    const timer = setTimeout(() => void fetchThreads(null, false), searchTerm ? 180 : 0);
     return () => {
       requestRef.current++;
+      controller.current?.abort();
+      clearTimeout(timer);
     };
-  }, [fetchThreads]);
+  }, [fetchThreads, searchTerm]);
 
   // Infinite scroll: observe a sentinel at the bottom of the list and load
   // the next page automatically when it comes into view, so new rows appear
@@ -171,17 +221,17 @@ export function CodexThreadManager({ onClose }: CodexThreadManagerProps) {
   }, [nextCursor, loading, loadingMore, pageError, fetchThreads]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return threads;
-    return threads.filter(
+    const q = searchTerm.toLowerCase();
+    const local = q && browse.current?.key === browseKey ? browse.current.threads : [];
+    const byId = new Map([...local, ...threads].map((thread) => [thread.id, thread]));
+    return [...byId.values()].filter(
       (t) =>
-        (names[`codex:${t.id}`] ?? t.name ?? t.preview ?? t.id)
-          .toLowerCase()
-          .includes(q) ||
-        (t.preview ?? "").toLowerCase().includes(q) ||
-        (t.cwd ?? "").toLowerCase().includes(q),
+        (!targetCwd || t.cwd === targetCwd) &&
+        [names[`codex:${t.id}`], t.name, t.preview, t.cwd, t.id].some(
+          (value) => value?.toLowerCase().includes(q),
+        ),
     );
-  }, [threads, search, names]);
+  }, [threads, searchTerm, names, browseKey, targetCwd]);
 
   const allSelected =
     filtered.length > 0 && filtered.every((t) => selectedIds.has(t.id));
@@ -229,6 +279,8 @@ export function CodexThreadManager({ onClose }: CodexThreadManagerProps) {
       return next;
     });
     setThreads((prev) => prev.filter((t) => !deletedIds.has(t.id)));
+    if (browse.current)
+      browse.current.threads = browse.current.threads.filter((t) => !deletedIds.has(t.id));
     // Refresh global thread list so sidebar (which still reads useCodexStore) updates.
     try {
       await codexService.loadThreads(cwd, false, sortKey);
@@ -257,7 +309,7 @@ export function CodexThreadManager({ onClose }: CodexThreadManagerProps) {
         allSelected={allSelected}
         onToggleAll={toggleAll}
         onDeleteSelected={() => {
-          const items = threads.filter((t) => selectedIds.has(t.id));
+          const items = filtered.filter((t) => selectedIds.has(t.id));
           setPendingDeleteItems(items);
         }}
       />
@@ -273,6 +325,8 @@ export function CodexThreadManager({ onClose }: CodexThreadManagerProps) {
           size="sm"
           className="h-6 px-2 text-xs"
           onClick={() => setScopeToCwd(true)}
+          aria-pressed={scopeToCwd}
+          disabled={!cwd}
         >
           当前项目
         </Button>
@@ -281,6 +335,7 @@ export function CodexThreadManager({ onClose }: CodexThreadManagerProps) {
           size="sm"
           className="h-6 px-2 text-xs"
           onClick={() => setScopeToCwd(false)}
+          aria-pressed={!scopeToCwd}
         >
           所有项目
         </Button>
@@ -299,12 +354,12 @@ export function CodexThreadManager({ onClose }: CodexThreadManagerProps) {
             </Button>
           </div>
         )}
-        {loading ? (
+        {loading && filtered.length === 0 ? (
           <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground py-8 animate-in fade-in duration-150">
             <Loader2 className="h-4 w-4 animate-spin" />
             正在加载会话…
           </div>
-        ) : filtered.length === 0 && !error ? (
+        ) : filtered.length === 0 && !error && !pageError ? (
           <div className="text-sm text-muted-foreground py-8 text-center animate-in fade-in duration-200">
             {search.trim() ? "没有匹配的会话" : "该范围还没有会话"}
           </div>
@@ -339,8 +394,9 @@ export function CodexThreadManager({ onClose }: CodexThreadManagerProps) {
                   {nameOf(thread)}
                 </div>
                 <div className="flex gap-2 text-xs text-muted-foreground truncate">
-                  <span>{getFilename(thread.cwd) || thread.cwd}</span>
+                  <span title={thread.cwd}>{getFilename(thread.cwd) || thread.cwd}</span>
                   {formatThreadAge(thread.createdAt ?? 0)}
+                  <SessionStatus kind="codex" id={thread.id} listedCodexStatus={thread.status} compact />
                   <Button
                     variant="ghost"
                     size="icon"
@@ -377,14 +433,14 @@ export function CodexThreadManager({ onClose }: CodexThreadManagerProps) {
         {!loading && nextCursor && (
           <div
             ref={sentinelRef}
-            className="flex items-center justify-center gap-2 py-3 text-xs text-muted-foreground"
+            className="px-2 py-1"
           >
-            {loadingMore && (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                正在加载更多…
-              </>
-            )}
+            <SessionLoadMore
+              loading={loadingMore}
+              error={Boolean(pageError)}
+              showLabel
+              onClick={() => void fetchThreads(nextCursor, true)}
+            />
           </div>
         )}
       </ScrollArea>

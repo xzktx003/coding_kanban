@@ -5,6 +5,7 @@ import { useSessionAttentionStore } from "../stores/useSessionAttentionStore";
 import { MANAGEMENT_OPERATION_PREFIX } from "./sessionManagementSync";
 import {
   startSessionManagementSync,
+  setSharedSessionPin,
   setSharedSessionUnread,
   markSharedSessionsRead,
   prepareVisibleSessionRead,
@@ -50,16 +51,16 @@ test("actual store actions sync through the real management service without snap
     pinned: true,
     pinRevision: 1,
   });
-  useSessionAttentionStore.getState().complete("codex", "a", "reply");
+  useSessionAttentionStore.getState().complete("cc", "a", "reply");
   await vi.advanceTimersByTimeAsync(50);
-  useSessionAttentionStore.getState().read("codex", "a", "reply");
+  useSessionAttentionStore.getState().read("cc", "a", "reply");
   await vi.advanceTimersByTimeAsync(50);
-  useSessionAttentionStore.getState().markUnread("codex", "a");
+  useSessionAttentionStore.getState().markUnread("cc", "a");
   await vi.advanceTimersByTimeAsync(50);
   const count = writes.length;
   await vi.advanceTimersByTimeAsync(500);
   expect(writes).toHaveLength(count);
-  expect((await backend.snapshot()).entries[0]).toMatchObject({
+  expect((await backend.snapshot()).entries.find(entry => entry.kind === "cc")).toMatchObject({
     manualUnreadRevision: 1,
     read: [],
   });
@@ -68,6 +69,68 @@ test("actual store actions sync through the real management service without snap
       k.startsWith(MANAGEMENT_OPERATION_PREFIX),
     ),
   ).toEqual([]);
+});
+
+test("shared sidebar unpin uses the captured scope and remains removed after the next snapshot", async () => {
+  const backend = new SessionManagement({ accountScope: async () => "account-a" });
+  const { namespaces } = await backend.snapshot();
+  const target = { kind: "codex" as const, id: "thread", namespace: namespaces.codex! };
+  await backend.apply({
+    operationId: "seed-pin",
+    target,
+    action: { type: "pin", value: true, expectedRevision: 0, title: "Shared", cwd: "/project" },
+  });
+  const writes: string[] = [];
+  let release!: () => void;
+  const beforeReceipt = new Promise<void>((resolve) => { release = resolve; });
+  close = startSessionManagementSync(async (_url, init) => {
+    if (init?.method !== "POST") return Response.json(await backend.snapshot());
+    const operation = JSON.parse(String(init.body));
+    writes.push(operation.target.namespace);
+    await beforeReceipt;
+    return Response.json(await backend.apply(operation));
+  }, 100);
+  await vi.advanceTimersByTimeAsync(1);
+  const [pin] = usePinStore.getState().pinned;
+  expect(pin).toMatchObject(target);
+  await expect(setSharedSessionPin({ ...pin, namespace: "previous-account" }, false)).rejects.toThrow("另一个会话范围");
+  expect(writes).toEqual([]);
+
+  const receipt = setSharedSessionPin(pin, false);
+  expect(usePinStore.getState().pinned).toEqual([]);
+  expect((await backend.snapshot()).entries[0].pinned).toBe(true);
+  release();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(await receipt).toEqual({ ...target, value: false, revision: 2 });
+  expect(writes).toEqual([target.namespace]);
+  expect((await backend.snapshot()).entries).toEqual([
+    expect.objectContaining({ ...target, pinned: false, pinRevision: 2 }),
+  ]);
+  expect(usePinStore.getState().pinned).toEqual([]);
+});
+
+test("local Codex attention changes without a read proof do not enqueue new shared writes", async () => {
+  const backend = new SessionManagement({ accountScope: async () => "account-a", nativeRead: async () => {
+    throw new Error("local attention changes must not reach Codex");
+  } });
+  const initial = await backend.snapshot();
+  await backend.apply({
+    operationId: "completed", target: { namespace: initial.namespaces.codex!, kind: "codex", id: "thread" },
+    action: { type: "complete", replyId: "reply" },
+  });
+  const writes: unknown[] = [];
+  close = startSessionManagementSync(async (_url, init) => {
+    if (init?.method === "POST") writes.push(JSON.parse(String(init.body)));
+    return Response.json(await backend.snapshot());
+  }, 100);
+  await vi.advanceTimersByTimeAsync(10);
+  const { read, markUnread } = useSessionAttentionStore.getState();
+  read("codex", "thread", "reply");
+  markUnread("codex", "thread");
+  read("codex", "thread", "reply");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(writes).toEqual([]);
+  expect(Object.keys(localStorage).filter(key => key.startsWith(MANAGEMENT_OPERATION_PREFIX))).toEqual([]);
 });
 
 test("restored account namespaces isolate equal thread ids while retaining local recovery metadata", async () => {

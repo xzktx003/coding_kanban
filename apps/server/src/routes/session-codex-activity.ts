@@ -67,6 +67,7 @@ function cancellable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 async function boundedJson(
   response: Response,
   signal: AbortSignal,
+  allowFirstMessageError = false,
 ): Promise<any> {
   if (!response.body) throw unavailable();
   const reader = response.body.getReader();
@@ -78,7 +79,7 @@ async function boundedJson(
   try {
     checkAbort(signal);
     if (
-      !response.ok ||
+      (!response.ok && !(allowFirstMessageError && response.status === 500)) ||
       Number(response.headers.get("content-length")) > MAX_RESPONSE_BYTES
     )
       throw unavailable();
@@ -123,7 +124,7 @@ export async function readSessionCodexActivity(
   fetcher: typeof fetch,
   threadId: string,
   signal?: AbortSignal,
-): Promise<SessionCodexActivity> {
+): Promise<SessionCodexActivity & { awaitingFirstMessage?: true }> {
   if (!validId(threadId)) throw unavailable();
   let address: URL;
   try {
@@ -148,7 +149,11 @@ export async function readSessionCodexActivity(
   const timer = setTimeout(abort, TIMEOUT_MS);
   timer.unref();
   const current = controller.signal;
-  const read = async (path: string, body: Record<string, unknown>) => {
+  const read = async (
+    path: string,
+    body: Record<string, unknown>,
+    allowFirstMessageError = false,
+  ) => {
     checkAbort(current);
     const pending = fetcher(`${address.origin}/api/codex/thread/${path}`, {
       method: "POST",
@@ -165,10 +170,14 @@ export async function readSessionCodexActivity(
       },
       () => {},
     );
-    return boundedJson(await cancellable(pending, current), current);
+    const response = await cancellable(pending, current);
+    return {
+      value: await boundedJson(response, current, allowFirstMessageError),
+      ok: response.ok,
+    };
   };
   try {
-    const metadata = await read("metadata", { threadId });
+    const { value: metadata } = await read("metadata", { threadId });
     const thread = metadata?.thread;
     if (
       !object(thread) ||
@@ -188,12 +197,19 @@ export async function readSessionCodexActivity(
         throw unavailable();
       status.activeFlags = [...activeFlags];
     }
-    const page = await read("turns/list", {
-      threadId,
-      limit: 1,
-      sortDirection: "desc",
-      itemsView: "notLoaded",
-    });
+    const { value: page, ok } = await read(
+      "turns/list",
+      { threadId, limit: 1, sortDirection: "desc", itemsView: "notLoaded" },
+      status.type === "idle" && thread.preview === "",
+    );
+    checkAbort(current);
+    if (!ok) {
+      // Native knows the thread, but creates its history only after the first message.
+      const expected = `thread ${threadId} is not materialized yet; thread/turns/list is unavailable before first user message`;
+      if (!object(page) || Object.keys(page).length !== 1 || page.error !== expected)
+        throw unavailable();
+      return { threadId, status, turn: null, awaitingFirstMessage: true };
+    }
     if (
       !object(page) ||
       (page.threadId !== undefined && page.threadId !== threadId) ||
@@ -270,7 +286,9 @@ export function registerSessionCodexActivityRoutes(
           body.threadId,
           controller.signal,
         );
-        return reply.header("cache-control", "no-store").send(activity);
+        return reply.header("cache-control", "no-store").send({
+          threadId: activity.threadId, status: activity.status, turn: activity.turn,
+        });
       } catch {
         return reply.code(503).send({ error: unavailable().message });
       } finally {

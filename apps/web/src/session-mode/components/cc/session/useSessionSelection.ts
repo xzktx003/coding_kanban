@@ -1,5 +1,6 @@
 // Handles opening a session: agent card setup, view switch, and message loading.
 import { useCallback } from 'react';
+import { useCloseMobileSidebar } from '@session/components/ui/sidebar';
 import type { SdkSessionInfo } from '@session/lib/sessions';
 import { refreshClaudeHistory } from '@session/services/followedSessionAuxSync';
 import { useAgentCenterStore, useLayoutStore } from '@session/stores';
@@ -13,6 +14,7 @@ interface UseSessionSelectionArgs {
 }
 
 export function useSessionSelection({ directory, onSelectSession }: UseSessionSelectionArgs) {
+  const closeMobileSidebar = useCloseMobileSidebar();
   const { setCwd } = useWorkspaceStore();
   const { setSelectedAgent } = useAgentSettingsStore();
   const { setView } = useLayoutStore();
@@ -39,6 +41,7 @@ export function useSessionSelection({ directory, onSelectSession }: UseSessionSe
       });
       setCurrentAgentCardId(session.session_id);
       setView('agent');
+      closeMobileSidebar();
       if (onSelectSession) {
         void Promise.resolve(onSelectSession(session.session_id, sessionProject)).catch((error) => {
           console.error('Failed to select Claude session:', error);
@@ -61,6 +64,7 @@ export function useSessionSelection({ directory, onSelectSession }: UseSessionSe
       addAgentCard,
       setCurrentAgentCardId,
       setView,
+      closeMobileSidebar,
       onSelectSession,
       sessionMessagesMap,
     ]

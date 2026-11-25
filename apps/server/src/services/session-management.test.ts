@@ -68,7 +68,10 @@ test("read-only reconciliation proves an expired read from the exact reply and p
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   let writes = 0;
   let account = "a";
-  let native = { scope: "scope-a", account: "a", revision: "after-read", firstUnread: null as string | null, replyId: "reply" };
+  let native = {
+    scope: "scope-a", account: "a", revision: "after-read", firstUnread: null as string | null,
+    turns: [{ id: "reply", status: "completed" }],
+  };
   const store = new SessionManagement({
     accountScope: async () => account,
     nativeRead: async () => { writes++; },
@@ -82,16 +85,17 @@ test("read-only reconciliation proves an expired read from the exact reply and p
   await store.apply(old);
   assert.equal((await store.reconcile(old)).outcome, "acknowledged");
   assert.equal((await store.reconcile({ ...old, action: { ...old.action, replyId: "other" } })).outcome, "rejected");
-  t.mock.timers.tick(11 * 60_000);
+  t.mock.timers.tick(8 * 24 * 60 * 60_000);
   const latest = await store.snapshot();
   assert.equal((await store.reconcile(old)).outcome, "satisfied");
   assert.equal((await store.snapshot()).revision, latest.revision);
-  native = { ...native, firstUnread: "native-unread" };
+  native = { ...native, firstUnread: "threadStart" };
   assert.equal((await store.reconcile(old)).outcome, "unresolved");
-  native = { ...native, replyId: "new-reply" };
+  native = { ...native, firstUnread: "turn:new-reply", turns: [{ id: "new-reply", status: "completed" }] };
   assert.equal((await store.reconcile(old)).outcome, "unresolved");
   await store.apply({ operationId: "new-completion", windowId: latest.operationWindow.id, target, action: { type: "complete", replyId: "new-reply" } });
-  assert.equal((await store.reconcile(old)).reason, "reply-changed");
+  native.turns.push({ id: "reply", status: "completed" });
+  assert.equal((await store.reconcile(old)).outcome, "satisfied");
   await store.apply({ operationId: "manual", windowId: latest.operationWindow.id, target, action: { type: "unread", nativeScope: "scope-a", nativeReadRevision: native.revision } });
   assert.equal((await store.reconcile(old)).reason, "manual-unread");
   assert.equal((await store.reconcile({ operationId: "expired-unread", windowId, target, action: { type: "unread", nativeScope: "scope-a", nativeReadRevision: "opaque" } })).outcome, "unresolved");
@@ -133,7 +137,7 @@ test("a manual unread committed during native observation invalidates the old re
     observeNativeRead: async () => {
       begin();
       await hold;
-      return { account: "a", scope: "scope", replyId: "reply", revision: "observed", firstUnread: null };
+      return { account: "a", scope: "scope", turns: [{ id: "reply", status: "completed" }], revision: "observed", firstUnread: null };
     },
   });
   const { namespaces } = await store.snapshot();
@@ -159,6 +163,153 @@ test("expired server-issued operation windows reject old UUIDs after receipt com
   assert.notEqual(latest.operationWindow.id, old.windowId);
   await assert.rejects(f.store.apply(old), /窗口已失效/);
   assert.equal(latest.entries[0].manualUnreadRevision, 1);
+});
+
+test("exact terminal receipts outlive the write window without permitting replay", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const f = await fixture();
+  const { operationWindow } = await f.store.snapshot();
+  const accepted = { operationId: "accepted", windowId: operationWindow.id, target: f.target, action: { type: "pin" as const, value: true, expectedRevision: 0 } };
+  const rejected = { ...accepted, operationId: "rejected", action: { ...accepted.action, value: false } };
+  await f.store.apply(accepted);
+  await assert.rejects(f.store.apply(rejected), /其他设备/);
+  t.mock.timers.tick(11 * 60_000);
+  const after = await f.store.snapshot();
+  assert.notEqual(after.operationWindow.id, operationWindow.id);
+  assert.equal((await f.store.reconcile(accepted)).outcome, "acknowledged");
+  assert.equal((await f.store.reconcile(rejected)).reason, "precondition");
+  await assert.rejects(f.store.apply(accepted), /窗口已失效/);
+  await assert.rejects(f.store.apply({ ...accepted, windowId: after.operationWindow.id }), /标识/);
+  assert.equal((await f.store.snapshot()).revision, after.revision);
+});
+
+test("a native-only older reply resolves its old read record across a connection generation", async () => {
+  const observeNativeRead = async () => ({
+    scope: "new-connection", account: "a", revision: "stable", firstUnread: null,
+    turns: [{ id: "running", status: "inProgress" }, { id: "new", status: "completed" }, { id: "old", status: "completed" }],
+  });
+  let nativeWrites = 0;
+  const store = new SessionManagement({
+    accountScope: async () => "a", observeNativeRead, nativeRead: async () => { nativeWrites++; },
+  });
+  const initial = await store.snapshot();
+  const target = { namespace: initial.namespaces.codex!, kind: "codex" as const, id: "thread" };
+  await store.apply({ operationId: "new-completed", target, action: { type: "complete", replyId: "new" } });
+  const old = {
+    operationId: "old-read", windowId: "expired", target,
+    action: { type: "read" as const, replyId: "old", manualUnreadRevision: 0, nativeReadRevision: "captured", nativeScope: "old-connection" },
+  };
+  const before = await store.snapshot();
+  assert.equal((await store.reconcile(old)).outcome, "satisfied");
+  assert.deepEqual(await store.snapshot(), before);
+  assert.equal(nativeWrites, 0);
+});
+
+test("old reads without a write token retire only when the original reply is already read", async () => {
+  const native = {
+    scope: "current", account: "a", revision: "stable", firstUnread: null as string | null,
+    turns: [{ id: "new", status: "inProgress" }, { id: "reply", status: "completed" }],
+  };
+  let nativeWrites = 0;
+  const store = new SessionManagement({
+    accountScope: async () => "a", nativeRead: async () => { nativeWrites++; },
+    observeNativeRead: async () => native,
+  });
+  const { namespaces } = await store.snapshot();
+  const target = { namespace: namespaces.codex!, kind: "codex" as const, id: "thread" };
+  await store.apply({ operationId: "completed", target, action: { type: "complete", replyId: "reply" } });
+  await store.apply({ operationId: "read", target, action: { type: "read", replyId: "reply", manualUnreadRevision: 0, nativeScope: "current", nativeReadRevision: "before" } });
+  const old = { operationId: "old-read", windowId: "expired", target, action: { type: "read" as const, replyId: "reply", manualUnreadRevision: 0 } };
+  const before = await store.snapshot();
+  assert.equal((await store.reconcile(old)).outcome, "satisfied");
+  native.firstUnread = "turn:reply";
+  assert.equal((await store.reconcile(old)).outcome, "unresolved");
+  assert.deepEqual(await store.snapshot(), before);
+  assert.equal(nativeWrites, 1);
+  await store.apply({ operationId: "manual-unread", target, action: { type: "unread", nativeScope: "current", nativeReadRevision: "stable" } });
+  assert.equal((await store.reconcile(old)).reason, "manual-unread");
+  assert.deepEqual((await store.snapshot()).entries[0].read, []);
+  assert.equal(nativeWrites, 2);
+});
+
+test("a native-only archived completion can settle without adding an unread row or writing", async () => {
+  let account = "a";
+  const native = {
+    scope: "current", account: "a", revision: "stable", firstUnread: null as string | null,
+    turns: [{ id: "in-flight", status: "inProgress" }, { id: "native-only", status: "completed" }],
+  };
+  const store = new SessionManagement({
+    accountScope: async () => account,
+    nativeRead: async () => assert.fail("reconciling the journal must not write to Codex"),
+    observeNativeRead: async () => native,
+  });
+  const before = await store.snapshot();
+  const target = { namespace: before.namespaces.codex!, kind: "codex" as const, id: "archived" };
+  const old = { operationId: "old-complete", windowId: "expired", target, action: { type: "complete" as const, replyId: "native-only" } };
+  assert.equal((await store.reconcile(old)).outcome, "satisfied");
+  assert.equal((await store.reconcile({ ...old, action: { ...old.action, replyId: "in-flight" } })).outcome, "unresolved");
+  assert.equal((await store.reconcile({ ...old, action: { ...old.action, replyId: "different" } })).reason, "reply-unverified");
+  native.firstUnread = "turn:native-only";
+  assert.equal((await store.reconcile(old)).outcome, "unresolved");
+  account = "b";
+  assert.equal((await store.reconcile(old)).reason, "account-changed");
+  account = "a";
+  assert.deepEqual(await store.snapshot(), before);
+});
+
+test("an explicit native read position clears only the matching shared replies without writing natively", async () => {
+  const observed = {
+    scope: "current", account: "a", revision: "native-rev", firstUnread: "turn:newer",
+    turns: [{ id: "newer", status: "completed" }, { id: "shown", status: "completed" }],
+  };
+  let nativeWrites = 0;
+  const store = new SessionManagement({
+    accountScope: async () => "a",
+    observeNativeRead: async () => observed,
+    verifyNativeRead: async () => true,
+    nativeRead: async () => { nativeWrites++; },
+  });
+  const { namespaces } = await store.snapshot();
+  const target = { namespace: namespaces.codex!, kind: "codex" as const, id: "thread" };
+  await store.apply({ operationId: "shown-completed", target, action: { type: "complete", replyId: "shown" } });
+  await store.apply({ operationId: "newer-completed", target, action: { type: "complete", replyId: "newer" } });
+  const before = await store.snapshot();
+  assert.equal((await store.refreshReadState(target, before.entries[0].revision)).outcome, "updated");
+  const after = await store.snapshot();
+  assert.deepEqual(after.entries[0].read, ["shown"]);
+  assert.equal(after.entries[0].manualUnreadRevision, 0);
+  assert.equal(nativeWrites, 0);
+  assert.equal((await store.refreshReadState(target, before.entries[0].revision)).outcome, "unresolved");
+  assert.equal((await store.refreshReadState(target, after.entries[0].revision)).outcome, "unchanged");
+});
+
+test("a newer manual unread defeats a shared read repair already in flight", async () => {
+  let start!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>(resolve => { start = resolve; });
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  let nativeWrites = 0;
+  const store = new SessionManagement({
+    accountScope: async () => "a",
+    nativeRead: async () => { nativeWrites++; },
+    verifyNativeRead: async () => assert.fail("stale shared revision must stop before publication"),
+    observeNativeRead: async () => {
+      start();
+      await hold;
+      return { scope: "scope", account: "a", revision: "old", firstUnread: null, turns: [{ id: "reply", status: "completed" }] };
+    },
+  });
+  const { namespaces } = await store.snapshot();
+  const target = { namespace: namespaces.codex!, kind: "codex" as const, id: "thread" };
+  const { entries } = await store.apply({ operationId: "completed", target, action: { type: "complete", replyId: "reply" } });
+  const checking = store.refreshReadState(target, entries[0].revision);
+  await entered;
+  await store.apply({ operationId: "new-unread", target, action: { type: "unread", nativeScope: "scope", nativeReadRevision: "old" } });
+  release();
+  assert.equal((await checking).outcome, "unresolved");
+  assert.deepEqual((await store.snapshot()).entries[0].read, []);
+  assert.equal((await store.snapshot()).entries[0].manualUnreadRevision, 1);
+  assert.equal(nativeWrites, 1);
 });
 test("configured native read synchronization cannot be bypassed by omitting the captured revision or scope", async () => {
   let writes = 0;

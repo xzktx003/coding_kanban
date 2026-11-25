@@ -917,6 +917,17 @@
   color: var(--muted-foreground);
   font-size: inherit;
 }
+.session-mode .session-sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin-top: 8px;
+}
+.session-mode .session-sync-actions .session-sync-retry {
+  margin-top: 0;
+  min-height: 36px;
+}
 .session-mode .session-sync-retry {
   margin-top: 12px;
   color: var(--primary);

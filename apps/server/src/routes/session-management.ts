@@ -6,13 +6,18 @@ function invalid(): never { throw Object.assign(new Error("无效的会话管理
 function object(v: unknown): Record<string, any> { if (!v || typeof v !== "object" || Array.isArray(v)) invalid(); return v as Record<string, any>; }
 function keys(v: Record<string, unknown>, allowed: string[]) { if (Object.keys(v).some(k => !allowed.includes(k))) invalid(); }
 function text(v: unknown, length = 512) { return typeof v === "string" && v.length > 0 && v.length <= length && !/[\x00-\x1f]/.test(v); }
+function parseTarget(value: unknown): SessionManagementOperation["target"] {
+  const target = object(value);
+  keys(target, ["namespace", "kind", "id"]);
+  if (!text(target.namespace, 128) || !["codex", "cc", "acp"].includes(target.kind) || !text(target.id)) invalid();
+  return target as SessionManagementOperation["target"];
+}
 function parse(v: unknown): SessionManagementOperation {
   const input = object(v); keys(input, ["operationId", "windowId", "target", "action"]);
   if (!text(input.operationId, 160) || !/^[-\w:]+$/.test(input.operationId) ||
       ["__proto__", "constructor", "prototype"].includes(input.operationId)) invalid();
   if (!text(input.windowId, 160)) invalid();
-  const target = object(input.target); keys(target, ["namespace", "kind", "id"]);
-  if (!text(target.namespace, 128) || !["codex", "cc", "acp"].includes(target.kind) || !text(target.id)) invalid();
+  parseTarget(input.target);
   const action = object(input.action);
   if (action.type === "pin") {
     keys(action, ["type", "value", "expectedRevision", "title", "cwd"]);
@@ -34,5 +39,13 @@ export function registerSessionManagementRoutes(app: FastifyInstance, options: C
   app.get("/api/session/management", async (_req, reply) => { reply.header("cache-control", "no-store"); return service.snapshot(); });
   app.post("/api/session/management", { bodyLimit: 16_384 }, async (req, reply) => { reply.header("cache-control", "no-store"); return service.apply(parse(req.body)); });
   app.post("/api/session/management/reconcile", { bodyLimit: 16_384 }, async (req, reply) => { reply.header("cache-control", "no-store"); return service.reconcile(parse(req.body)); });
+  app.post("/api/session/management/refresh-read-state", { bodyLimit: 4096 }, async (req, reply) => {
+    const body = object(req.body);
+    keys(body, ["target", "expectedRevision"]);
+    const target = parseTarget(body.target);
+    if (target.kind !== "codex" || !Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 0) invalid();
+    reply.header("cache-control", "no-store");
+    return service.refreshReadState(target, body.expectedRevision);
+  });
   return service;
 }

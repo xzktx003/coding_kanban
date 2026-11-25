@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { MessageSquare } from "lucide-react";
-import { requestTimeout } from "./lib/requestTimeout";
+import { readWithDeadline } from "./services/sessionReadQueue";
 import {
   beginConnectionCheck,
   connectionCheckFailed,
@@ -20,6 +20,9 @@ import { ThemeProvider } from "./contexts/ThemeContext";
 import { OfflineWorkspace } from "./components/common/OfflineWorkspace";
 import { useCCStore } from "./stores/cc/ccStore";
 import { useAgentCenterStore } from "./stores/useAgentCenterStore";
+import { useAgentSettingsStore } from "./stores/useAgentSettingsStore";
+import { useLayoutStore } from "./stores/useLayoutStore";
+import { useAcpStore } from "./stores/useAcpStore";
 import { useWorkspaceStore } from "./stores/useWorkspaceStore";
 import { useCodexStore } from "./components/codex/stores/useCodexStore";
 import { SessionTopNavigation } from "./components/layout/SessionTopNavigation";
@@ -29,6 +32,7 @@ import { SessionAppBody } from "./SessionAppBody";
 import { prepareRestoredInputTarget } from "./services/restoredInputTarget";
 import { prepareSavedAcpConnection } from "./services/acpConnectionRecoveryPointer";
 import { hasSessionWindowRoute } from "./services/sessionWindowContext";
+import { isSessionModeActive } from "./session-dom";
 import "./session-theme.css";
 import "./session-typography.css";
 import "./session-interactions.css";
@@ -157,7 +161,14 @@ function SessionWorkbenchContent({
           memory.startSessionMemoryGovernor(),
           tabs.startSessionTabsSync(),
           projects.startSessionProjectsSync(),
-          management.startSessionManagementSync(),
+          management.startSessionManagementSync(undefined, undefined, () => {
+            if (!isSessionModeActive() || document.hidden || useLayoutStore.getState().view !== "agent" ||
+                useAcpStore.getState().active) return null;
+            const { cardsViewMode, currentAgentCardKind, currentAgentCardId } = useAgentCenterStore.getState();
+            if (cardsViewMode === "solo") return useAgentSettingsStore.getState().selectedAgent === "codex"
+              ? useCodexStore.getState().currentThreadId : null;
+            return currentAgentCardKind === "codex" ? currentAgentCardId : null;
+          }),
         ];
       })
       .catch((error: unknown) => {
@@ -202,15 +213,13 @@ function SessionWorkbenchContent({
     let timer: ReturnType<typeof setTimeout>;
     let tries = 0;
     async function check() {
-      const deadline = requestTimeout(controller.signal, 5000);
       beginConnectionCheck("health");
       try {
-        const response = await fetch("/api/session/health", {
-          cache: "no-store",
-          signal: deadline.signal,
-        });
-        if (!response.ok) throw new SessionSyncError("http", response.status);
-        const body = await response.json();
+        const body = await readWithDeadline(async (signal) => {
+          const response = await fetch("/api/session/health", { cache: "no-store", signal });
+          if (!response.ok) throw new SessionSyncError("http", response.status);
+          return await response.json();
+        }, 5000, controller.signal);
         if (controller.signal.aborted) return;
         if (body.status !== "ok") throw new Error("not ready");
         if (typeof body.instance === "string") {
@@ -238,14 +247,13 @@ function SessionWorkbenchContent({
                   ? "会话服务返回了异常数据。"
                   : "会话服务尚未就绪，系统会继续重试。",
         );
-        setStatus("checking");
-        if (++tries < 5) timer = setTimeout(check, 1500);
-        else {
+        if (++tries < 5) {
+          setStatus((current) => current === "offline" ? current : "checking");
+          timer = setTimeout(check, 1500);
+        } else {
           setStatus("offline");
           timer = setTimeout(check, 10_000);
         }
-      } finally {
-        deadline.dispose();
       }
     }
     void check();

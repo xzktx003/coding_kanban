@@ -3,10 +3,12 @@ export function SessionLoadMore({
   loading,
   error,
   onClick,
+  showLabel = false,
 }: {
   loading: boolean;
   error?: boolean;
   onClick: () => void;
+  showLabel?: boolean;
 }) {
   const label = loading ? "正在加载…" : error ? "重试加载更多" : "加载更多";
   return (
@@ -26,7 +28,7 @@ export function SessionLoadMore({
       ) : (
         <ChevronsDown size={14} />
       )}
-      {(loading || error) && <span>{label}</span>}
+      {(showLabel || loading || error) && <span>{label}</span>}
     </button>
   );
 }

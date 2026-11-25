@@ -1,12 +1,13 @@
 import { expect, test, type BrowserContext } from "@playwright/test";
 import { createRequire } from "node:module";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerSessionManagementRoutes } from "../../apps/server/src/routes/session-management.ts";
 import { registerSessionClientControlRoutes } from "../../apps/server/src/routes/session-client-control.ts";
-import { observeSessionReadState } from "../../apps/server/src/services/session-read-context.ts";
+import { observeSessionReadState, verifyObservedSessionRead } from "../../apps/server/src/services/session-read-context.ts";
 
 const serverRequire = createRequire(
   new URL("../../apps/server/package.json", import.meta.url),
@@ -55,7 +56,10 @@ function lanHost() {
 const harness = String.raw`
 import React, {useRef} from 'react';
 import {createRoot} from 'react-dom/client';
-import {startSessionManagementSync,setSharedSessionUnread,markSharedSessionsRead,useSessionManagementSyncStatus} from './src/session-mode/services/sessionManagementClient.ts';
+import {startSessionManagementSync,setSharedSessionUnread,markSharedSessionsRead,useSessionManagementSyncStatus,handleSessionManagementEvent} from './src/session-mode/services/sessionManagementClient.ts';
+import {openEventStream} from './src/session-mode/lib/eventStream.ts';
+import {UnreadDot} from './src/session-mode/components/common/SessionStatus.tsx';
+import {SessionSyncIndicator} from './src/session-mode/components/layout/SessionSyncIndicator.tsx';
 import {useSessionAttentionStore,latestUnread} from './src/session-mode/stores/useSessionAttentionStore.ts';
 import {useAgentCenterStore} from './src/session-mode/stores/useAgentCenterStore.ts';
 import {useLayoutStore} from './src/session-mode/stores/useLayoutStore.ts';
@@ -66,18 +70,21 @@ useLayoutStore.setState({view:'settings'});
 useAgentCenterStore.setState({cardsViewMode:'grid',currentAgentCardId:'a',currentAgentCardKind:'codex'});
 useAgentSettingsStore.setState({selectedAgent:'codex'});useAcpStore.setState({active:false});
 const stop=startSessionManagementSync(fetch,60);
+const closeStream=openEventStream({agents:['codex'],onEvent:handleSessionManagementEvent});
 const unread=()=>setSharedSessionUnread('codex','a');
 const read=()=>markSharedSessionsRead(['a']);
 window.managementFixture={unread,read,receipts:()=>useSessionAttentionStore.getState().receipts,status:()=>useSessionManagementSyncStatus.getState()};
-window.addEventListener('pagehide',stop,{once:true});
+window.addEventListener('pagehide',()=>{closeStream();stop();},{once:true});
 function App(){
  const marker=useRef(null);useSessionReadReceipt('codex','a',marker);
  const receipt=useSessionAttentionStore(s=>s.receipts['codex:a']);
  const run=work=>work().catch(error=>document.querySelector('#error').textContent=error.message);
  return React.createElement('div',{className:'session-mode'},
   React.createElement('h1',null,'共享会话阅读验收'),
+  React.createElement(SessionSyncIndicator),
   React.createElement('p',{'data-testid':'reply'},receipt?.completed.at(-1)?.id??'waiting'),
   React.createElement('p',{'data-testid':'unread'},String(!!latestUnread(receipt))),
+  React.createElement(UnreadDot,{kind:'codex',id:'a'}),
   React.createElement('p',{'data-testid':'manual'},String(receipt?.manualUnreadRevision??0)),
   React.createElement('button',{id:'read',onClick:()=>run(read)},'全部标为已读'),
   React.createElement('button',{id:'unread',onClick:()=>run(unread)},'标记为未读'),
@@ -104,13 +111,30 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
     a: { type: "threadStart" }, b: { type: "threadStart" },
   };
   let exposeReadState = true;
+  let archived = false;
   const reconciliationRequests: string[] = [];
   const managementWrites: string[] = [];
+  const readRefreshes: unknown[] = [];
+  const streams = new Set<ServerResponse>();
+  let nextSeq = 0;
+  const publish = (method: string, threadId: string) => {
+    const frame = { seq: ++nextSeq, event: "codex:notification", payload: { method, params: { threadId } } };
+    for (const stream of streams) stream.write(`data: ${JSON.stringify(frame)}\n\n`);
+  };
+  app.get("/api/session/api/events", (request: any, reply: any) => {
+    reply.hijack();
+    const stream = reply.raw as ServerResponse;
+    stream.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+    stream.flushHeaders();
+    streams.add(stream);
+    request.raw.on("close", () => streams.delete(stream));
+  });
   app.addHook("preHandler", async (request: any) => {
     if (request.method !== "POST") return;
     if (request.url === "/api/session/management/reconcile")
       reconciliationRequests.push(request.body.operationId);
     if (request.url === "/api/session/management") managementWrites.push(request.body.operationId);
+    if (request.url === "/api/session/management/refresh-read-state") readRefreshes.push(request.body);
   });
   const nativeWrites: Array<{
     account: string;
@@ -132,6 +156,10 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
   }));
   native.post("/api/codex/thread/metadata", async (request: any) => {
     nativeReads.push({ path: "metadata", params: request.body });
+    if (archived && request.body.threadId === "archived-a") return {
+      thread: { id: "archived-a", status: { type: "notLoaded" } },
+      readState: { revision: "archived-revision", ...(exposeReadState ? { firstUnread: null } : {}) },
+    };
     const captured = {
       thread: { id: "a", status: { type: "idle" } },
       readState: { revision: revision(), ...(exposeReadState ? { firstUnread: firstUnread[account] } : {}) },
@@ -146,14 +174,17 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
   });
   native.post("/api/codex/thread/turns/list", async (request: any) => {
     nativeReads.push({ path: "turns/list", params: request.body });
-    expect(request.body).toEqual({
-      threadId: "a",
-      limit: 1,
-      sortDirection: "desc",
-      itemsView: "notLoaded",
-    });
+    expect(request.body).toMatchObject({ sortDirection: "desc", itemsView: "notLoaded" });
+    expect([1, 16]).toContain(request.body.limit);
+    if (archived && request.body.threadId === "archived-a") return {
+      data: [{ id: "archived-native-only", status: "completed" }], nextCursor: null,
+    };
+    expect(request.body.threadId).toBe("a");
     return {
-      data: [{ id: `reply-${account}`, status: "completed" }],
+      data: [
+        { id: `reply-${account}`, status: "completed" },
+        ...(request.body.limit === 16 ? [{ id: `native-only-${account}`, status: "completed" }] : []),
+      ],
       nextCursor: null,
     };
   });
@@ -199,14 +230,16 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
         });
       return value;
     };
+    const nativeOptions = {
+      context: () => call("/api/internal/codex/operation-context"),
+      call: (method: string, params: Record<string, unknown>) => call(`/api/codex/${method}`, params),
+    };
     const management = registerSessionManagementRoutes(app, {
       file: join(root, "management.json"),
       accountScope: async () =>
         (await call("/api/internal/codex/operation-context")).namespace,
-      observeNativeRead: target => observeSessionReadState({
-        context: () => call("/api/internal/codex/operation-context"),
-        call: (method, params) => call(`/api/codex/${method}`, params),
-      }, target.id),
+      observeNativeRead: (target, replies) => observeSessionReadState(nativeOptions, target.id, replies),
+      verifyNativeRead: (target, observation) => verifyObservedSessionRead(nativeOptions, target.id, observation),
       nativeRead: async (
         target,
         expectedRevision,
@@ -254,6 +287,7 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
       write: false,
       define: {
         "process.env.NODE_ENV": '"production"',
+        "import.meta.env": JSON.stringify({ PROD: true }),
         "import.meta.hot": "undefined",
       },
       alias: { "@session": join(webRoot, "src/session-mode") },
@@ -281,6 +315,8 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
     });
     const a = await desktop.newPage(),
       b = await phone.newPage();
+    const pageErrors: string[] = [];
+    for (const page of [a, b]) page.on("pageerror", error => pageErrors.push(error.message));
     await Promise.all([a.goto(url), b.goto(url)]);
     try {
       await expect(a.getByTestId("reply")).toHaveText("reply-a");
@@ -288,10 +324,11 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
       console.log(
         "MANAGEMENT_BROWSER_DIAGNOSTIC",
         await a.evaluate(async () => ({
-          status: (window as any).managementFixture.status(),
-          receipts: (window as any).managementFixture.receipts(),
+          status: (window as any).managementFixture?.status(),
+          receipts: (window as any).managementFixture?.receipts(),
           server: await (await fetch("/api/session/management")).json(),
         })),
+        pageErrors,
       );
       throw error;
     }
@@ -305,7 +342,7 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
       operationId: "expired-visible-read",
       windowId: "expired-window",
       target: { namespace: shared.namespaces.codex, kind: "codex", id: "a" },
-      action: { type: "read", replyId: "reply-a", manualUnreadRevision: 0, nativeReadRevision: "opaque-a-0", nativeScope: scope() },
+      action: { type: "read", replyId: "native-only-a", manualUnreadRevision: 0, nativeReadRevision: "opaque-a-0", nativeScope: "retired-native-scope" },
       expiresAt: Date.now() - 100,
       createdAt: Date.now() - 700_000,
       state: "unknown",
@@ -320,7 +357,7 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
     await a.evaluate(([key, value]) => localStorage.setItem(key, value), [key, JSON.stringify(stale)]);
     await desktop.setOffline(false);
     await expect.poll(() => reconciliationRequests.filter(id => id === stale.operationId).length).toBeGreaterThan(0);
-    await expect.poll(() => a.evaluate(key => localStorage.getItem(key), key)).toContain("状态有变化");
+    await expect.poll(() => a.evaluate(key => localStorage.getItem(key), key)).toContain("暂时无法读取原生已读状态");
     exposeReadState = true;
     await a.bringToFront();
     await a.evaluate(() => window.dispatchEvent(new FocusEvent("focus")));
@@ -331,6 +368,37 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
     expect(managementWrites).not.toContain(stale.operationId);
     expect(nativeWrites).toHaveLength(1);
     expect((await management.snapshot()).revision).toBe(shared.revision);
+
+    // The screenshot's mix of one archive completion and repeated old reads.
+    const legacy = Array.from({ length: 17 }, (_, index) => ({
+      ...stale,
+      operationId: `archive-recovery-${index}`,
+      target: { ...stale.target, id: index === 0 ? "archived-a" : "a" },
+      action: index === 0 ? { type: "complete", replyId: "archived-native-only" }
+        : { type: "read", replyId: "reply-a", manualUnreadRevision: 0 },
+    }));
+    const operationCountBefore = managementWrites.length;
+    const ledgerBeforeArchiveReview = await management.snapshot();
+    archived = true;
+    exposeReadState = false;
+    await a.evaluate(records => {
+      for (const record of records)
+        localStorage.setItem(`kanban.session.management.operation.${record.operationId}`, JSON.stringify(record));
+    }, legacy);
+    const reviewBadge = a.getByRole("button", { name: /同步待重试.*17 项/ });
+    await expect(reviewBadge).toBeVisible();
+    exposeReadState = true;
+    publish("thread/archived", "archived-a");
+    publish("thread/readState/changed", "a");
+    await expect(reviewBadge).toHaveCount(0);
+    const currentRecords = (page: typeof a) => page.evaluate(() => Object.keys(localStorage)
+      .filter(key => key.startsWith("kanban.session.management.operation.")));
+    await expect.poll(() => currentRecords(a)).toEqual([]);
+    await expect.poll(() => currentRecords(secondTab)).toEqual([]);
+    expect(legacy.every(record => reconciliationRequests.includes(record.operationId))).toBe(true);
+    expect(managementWrites).toHaveLength(operationCountBefore);
+    expect(nativeWrites).toHaveLength(1);
+    expect(await management.snapshot()).toEqual(ledgerBeforeArchiveReview);
     await secondTab.close();
 
     await b.locator("#unread").click();
@@ -394,8 +462,28 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
       revision: "opaque-b-0",
       operation: "unread",
     });
+    const dot = (page: typeof a) => page.getByRole("img", { name: "有新的回复未读" });
+    await expect(dot(a)).toHaveCount(1);
+    await expect(dot(b)).toHaveCount(1);
+    await expect.poll(() => streams.size).toBe(2);
+    const writesBeforeRepair = { native: nativeWrites.length, management: managementWrites.length };
+    // Simulate a read from another official Codex client. Pages receive actual
+    // native EventSource frames and repair only the shared metadata.
+    firstUnread.b = null;
+    revisions.b++;
+    publish("thread/readState/changed", "a");
+    await expect(dot(a)).toHaveCount(0);
+    await expect(dot(b)).toHaveCount(0);
+    expect(readRefreshes.length).toBeGreaterThan(0);
+    expect(nativeWrites.length).toBe(writesBeforeRepair.native);
+    expect(managementWrites.length).toBe(writesBeforeRepair.management);
+    await a.reload();
+    await expect(a.getByTestId("reply")).toHaveText("reply-b");
+    await expect(dot(a)).toHaveCount(0);
+    await expect(a.getByTestId("manual")).toHaveText("1");
     await expect(a.locator("#error")).toBeEmpty();
     await expect(b.locator("#error")).toBeEmpty();
+    expect(pageErrors).toEqual([]);
     const evidencePath = testInfo.outputPath("shared-management-http.json");
     await writeFile(
       evidencePath,
@@ -406,6 +494,8 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
           phoneViewport: "393x852",
           nativeWrites,
           metadataReads: nativeReads.length,
+          readRefreshes: readRefreshes.length,
+          archiveOperationsCleared: legacy.length,
           realHttp: true,
           fullWorkbenchCovered: false,
         },
@@ -418,8 +508,8 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
       path: evidencePath,
     });
     for (const [page, name] of [
-      [a, "desktop-unread.png"],
-      [b, "phone-unread.png"],
+      [a, "desktop-read.png"],
+      [b, "phone-read.png"],
     ] as const) {
       const path = testInfo.outputPath(name);
       await page.screenshot({ path });
@@ -443,6 +533,7 @@ test("desktop and phone contexts preserve shared manual unread, refresh and acco
     held?.release.resolve();
     releases.forEach((release) => release());
     await Promise.allSettled([desktop?.close(), phone?.close()]);
+    for (const stream of streams) stream.end();
     await app.close();
     await native.close();
     await rm(root, { recursive: true, force: true });

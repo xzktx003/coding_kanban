@@ -11,6 +11,7 @@ import {
 } from "../components/codex/stores";
 import { authHeaders, buildUrl } from "../hooks/runtime";
 import { openEventStream, reconcileEventStream } from "../lib/eventStream";
+import { handleSessionManagementEvent, retrySessionManagementSync } from "./sessionManagementClient";
 import { useAgentCenterStore } from "../stores/useAgentCenterStore";
 import {
   beginSessionStatusCoverage,
@@ -448,11 +449,15 @@ export function startFollowedSessionStatusSync(fetcher: typeof fetch = fetch) {
       if (!current.has(id)) completionRepairTurns.delete(id);
     schedule();
   });
+  const recoverSharedStatus = () => {
+    schedule();
+    retrySessionManagementSync();
+  };
   const closeStream = openEventStream({
     agents: ["codex"],
-    onOpen: () => schedule(),
-    onResync: () => schedule(),
-    onEvent: () => {},
+    onOpen: recoverSharedStatus,
+    onResync: recoverSharedStatus,
+    onEvent: handleSessionManagementEvent,
   });
   const wake = () => {
     if (document.visibilityState !== "hidden" && Date.now() - checkedAt >= 5000)

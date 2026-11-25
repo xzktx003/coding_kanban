@@ -19,6 +19,7 @@ import { useAgentSettingsStore } from "@session/stores/useAgentSettingsStore";
 import { useWorkspaceStore } from "@session/stores/useWorkspaceStore";
 import { SideBarAddProjectButton } from "./SideBarAddProjectButton";
 import { SideBarAcpTab, SideBarClaudeTab, SideBarCodexTab } from "./SideBarTab";
+import type { SidebarCodexActivity } from "@session/services/sidebarCodexActivity";
 
 const focusCCInput = () =>
   window.dispatchEvent(new Event("cc-input-focus-request"));
@@ -93,7 +94,15 @@ export function SideBarProjectActions() {
 }
 
 /** The Agent tab's list — `selectedAgent` is the single source of truth. */
-export function SideBarAgentList() {
+export function SideBarAgentList({
+  codexActivity,
+  projectPageDepths,
+  visible,
+}: {
+  codexActivity?: SidebarCodexActivity;
+  projectPageDepths?: Map<string, number>;
+  visible?: boolean;
+} = {}) {
   const { cwd, setCwd } = useWorkspaceStore();
   const { setSelectedAgent, selectedAgent } = useAgentSettingsStore();
   const acpActive = useAcpStore((s) => s.active);
@@ -139,7 +148,12 @@ export function SideBarAgentList() {
   }
   if (selectedAgent === "codex") {
     return (
-      <SideBarCodexTab onCreateNewThread={handleCreateNewThreadForProject} />
+      <SideBarCodexTab
+        onCreateNewThread={handleCreateNewThreadForProject}
+        activity={codexActivity}
+        projectPageDepths={projectPageDepths}
+        visible={visible}
+      />
     );
   }
   return (

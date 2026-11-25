@@ -1,72 +1,42 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { visibleSessionReadContext } from "./session-read-context.js";
+import { observedReadReplies, observeSessionReadState, verifyObservedSessionRead } from "./session-read-context.js";
 
-function fixture({ latest = "seen", changed = false } = {}) {
-  const calls: Array<[string, unknown]> = [];
-  let contexts = 0;
-  return {
-    calls,
-    options: {
-      context: async () => ({
-        scope: changed && contexts++ ? "other" : "same",
-        namespace: "account",
-      }),
-      call: async (method: string, params: Record<string, unknown>) => {
-        calls.push([method, params]);
-        return method === "thread/metadata"
-          ? {
-              thread: { id: "a" },
-              readState: { revision: "observed-revision" },
-            }
-          : { data: [{ id: latest, status: "completed" }] };
-      },
+test("native read coverage uses bounded cursor pages and keeps a later unread or running turn out of the proof", async () => {
+  const requests: Record<string, unknown>[] = [];
+  const metadata = { thread: { id: "thread" }, readState: { revision: "revision", firstUnread: { type: "turn", turnId: "unread" } } };
+  const options = {
+    context: async () => ({ scope: "scope", namespace: "account", daemonIdentity: "daemon" }),
+    async call(method: string, params: Record<string, unknown>) {
+      if (method === "thread/metadata") return metadata;
+      assert.equal(method, "thread/turns/list");
+      requests.push(params);
+      return params.cursor
+        ? { data: [{ id: "old", status: "completed" }], nextCursor: "must-not-fetch" }
+        : { data: [{ id: "running", status: "inProgress" }, { id: "unread", status: "completed" }], nextCursor: "next" };
     },
   };
-}
-
-test("read proof binds the actually visible terminal turn and uses only bounded metadata reads", async () => {
-  const f = fixture();
-  assert.deepEqual(await visibleSessionReadContext(f.options, "a", "seen"), {
-    scope: "same",
-    revision: "observed-revision",
-    replyId: "seen",
-  });
-  assert.deepEqual(f.calls, [
-    ["thread/metadata", { threadId: "a" }],
-    [
-      "thread/turns/list",
-      {
-        threadId: "a",
-        limit: 1,
-        sortDirection: "desc",
-        itemsView: "notLoaded",
-      },
-    ],
-  ]);
+  const result = await observeSessionReadState(options, "thread", ["old", "unread", "outside-window"]);
+  assert.ok(!("reason" in result));
+  assert.deepEqual([...observedReadReplies(result)], ["old"]);
+  assert.deepEqual(requests.map(request => request.cursor), [undefined, "next"]);
+  assert.ok(requests.every(request => request.threadId === "thread" && request.limit === 16 && request.itemsView === "notLoaded"));
+  assert.equal(await verifyObservedSessionRead(options, "thread", result), true);
+  metadata.readState.revision = "later";
+  assert.equal(await verifyObservedSessionRead(options, "thread", result), false);
 });
 
-test("a new reply or changed account cannot supply a proof for an older visible reply", async () => {
-  await assert.rejects(
-    visibleSessionReadContext(
-      fixture({ latest: "unseen" }).options,
-      "a",
-      "seen",
-    ),
-    /回复已变化/,
-  );
-  await assert.rejects(
-    visibleSessionReadContext(fixture({ changed: true }).options, "a", "seen"),
-    /范围已变化/,
-  );
-});
-
-test("unavailable durable native receipts remain unsupported instead of inventing a revision", async () => {
-  const f = fixture();
-  f.options.call = async () =>
-    ({ thread: { id: "a" }, readState: null }) as any;
-  await assert.rejects(
-    visibleSessionReadContext(f.options, "a", "seen"),
-    /原生已读/,
-  );
+test("missing read position and a swapped scope both fail closed", async () => {
+  let contexts = 0;
+  let missing = true;
+  const options = {
+    context: async () => ({ scope: "scope-" + ++contexts, namespace: "account" }),
+    async call(method: string) {
+      if (method === "thread/turns/list") return { data: [{ id: "reply", status: "completed" }] };
+      return { thread: { id: "thread" }, readState: { revision: "revision", ...(!missing ? { firstUnread: null } : {}) } };
+    },
+  };
+  assert.deepEqual(await observeSessionReadState(options, "thread", ["reply"]), { reason: "native-unavailable" });
+  missing = false;
+  assert.deepEqual(await observeSessionReadState(options, "thread", ["reply"]), { reason: "state-changed" });
 });

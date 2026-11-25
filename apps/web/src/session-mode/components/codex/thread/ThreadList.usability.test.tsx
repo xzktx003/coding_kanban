@@ -1,7 +1,13 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { ThreadList } from "./ThreadList";
 import { useSessionNameStore } from "../../../stores/useSessionNameStore";
+import type { SidebarCodexThread } from "@session/services/sidebarCodexActivity";
+import {
+  connectionCheckFailed,
+  connectionCheckSucceeded,
+} from "@session/services/sessionConnectionDiagnostics";
 const api = vi.hoisted(() => ({
   list: vi.fn(),
   select: vi.fn(),
@@ -70,6 +76,59 @@ test("native list names are preserved separately from a newly followed card's me
       "中文任务",
     ),
   );
+});
+test("shows a native running session before it has been opened in the workbench", async () => {
+  const { useCodexStore } = await import("@session/components/codex/stores");
+  useCodexStore.setState({
+    threads: [],
+    currentThreadId: null,
+    threadStatusMap: {},
+    turnTimingMap: {},
+  });
+  api.list.mockResolvedValueOnce({
+    data: [{ ...row, status: { type: "active", activeFlags: [] } }],
+    nextCursor: null,
+  });
+  render(<ThreadList cwd="/fixture" />);
+  await screen.findByText("中文任务");
+  expect(screen.getByLabelText("运行中")).toBeTruthy();
+  expect(useCodexStore.getState().threads).toEqual([]);
+  expect(api.select).not.toHaveBeenCalled();
+});
+test("an external session moves into recent history when it finishes and leaves the loaded list", async () => {
+  const external: SidebarCodexThread = {
+    ...row,
+    id: "external-finishes",
+    name: "外部会话",
+    status: { type: "active", activeFlags: [] },
+  };
+  const { rerender } = render(<ThreadList
+    cwd="/fixture"
+    loadedThreads={[external]}
+    loadedIds={new Set([external.id])}
+  />);
+  await screen.findByText(row.name);
+  expect(screen.getByLabelText("运行中")).toBeTruthy();
+  api.list.mockResolvedValueOnce({
+    data: [{ ...external, status: { type: "notLoaded" } }, row],
+    nextCursor: null,
+  });
+
+  rerender(<ThreadList cwd="/fixture" loadedThreads={[]} loadedIds={new Set()} />);
+
+  await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText("外部会话")).toBeTruthy();
+  expect(screen.queryByLabelText("运行中")).toBeNull();
+  expect(api.select).not.toHaveBeenCalled();
+});
+test("a history row cannot still appear running after a successful loaded-list read excludes it", async () => {
+  api.list.mockResolvedValueOnce({
+    data: [{ ...row, status: { type: "active", activeFlags: [] } }],
+    nextCursor: null,
+  });
+  render(<ThreadList cwd="/fixture" loadedIds={new Set()} />);
+  await screen.findByText(row.name);
+  expect(screen.queryByLabelText("运行中")).toBeNull();
 });
 test("the Codex list exposes Chinese management actions", async () => {
   render(<ThreadList cwd="/fixture" />);
@@ -158,6 +217,85 @@ test("failed Codex listing has retry rather than empty history", async () => {
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
   await waitFor(() => expect(screen.getByText("中文任务")).toBeTruthy());
 });
+test("a stalled project list times out and retries without discarding rows or polling after success", async () => {
+  vi.useFakeTimers();
+  try {
+    api.list.mockResolvedValueOnce({ data: [row], nextCursor: null });
+    api.list.mockImplementationOnce(() => new Promise(() => {}));
+    api.list.mockResolvedValueOnce({
+      data: [{ ...row, id: "new-row-after-timeout", name: "恢复后的会话" }, row],
+      nextCursor: null,
+    });
+    const { rerender } = render(<ThreadList cwd="/fixture" visible />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText(row.name)).toBeTruthy();
+    rerender(<ThreadList cwd="/fixture" visible={false} />);
+    rerender(<ThreadList cwd="/fixture" visible />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(screen.getByRole("alert").textContent).toContain("读取项目会话超时");
+    expect(screen.getByText(row.name)).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByText("恢复后的会话")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(35_000); });
+    expect(api.list).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("an accepted health recovery immediately wakes a failed listing once and leaves healthy lists alone", async () => {
+  api.list.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  connectionCheckFailed("health", new TypeError("Failed to fetch"));
+  render(<ThreadList cwd="/fixture" />);
+  await screen.findByRole("alert");
+  act(() => connectionCheckSucceeded("health"));
+  await screen.findByText(row.name);
+  act(() => connectionCheckSucceeded("health"));
+  expect(api.list).toHaveBeenCalledTimes(2);
+});
+
+test("a collapsed project's scheduled retry is cancelled", async () => {
+  api.list.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  const { rerender } = render(<ThreadList cwd="/fixture" />);
+  await screen.findByRole("alert");
+  rerender(<ThreadList cwd="/fixture" visible={false} />);
+  act(() => window.dispatchEvent(new Event("session-connection-retry")));
+  expect(api.list).toHaveBeenCalledTimes(1);
+});
+
+test.each([false, true])("existing workspace rows start one sidebar read (StrictMode=%s)", async (strict) => {
+  const { useCodexStore } = await import("@session/components/codex/stores");
+  const before = useCodexStore.getState().threads;
+  useCodexStore.setState({ threads: [row] as typeof before });
+  try {
+    const list = <ThreadList cwd="/fixture" />;
+    render(strict ? <StrictMode>{list}</StrictMode> : list);
+    await act(async () => {});
+    expect(api.list).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(row.name)).toBeTruthy();
+  } finally {
+    useCodexStore.setState({ threads: before });
+  }
+});
+
+test("persistent errors stop automatic reads after three retries", async () => {
+  vi.useFakeTimers();
+  try {
+    api.list.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<ThreadList cwd="/fixture" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    expect(screen.getByRole("alert").textContent).toContain("暂时无法连接会话服务");
+    expect(api.list).toHaveBeenCalledTimes(4);
+    api.list.mockResolvedValue({ data: [row], nextCursor: null });
+    act(() => window.dispatchEvent(new Event("session-connection-retry")));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(api.list).toHaveBeenCalledTimes(5);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 test("Codex deletion requires confirmation", async () => {
   render(<ThreadList cwd="/fixture" />);
   const target = await screen.findByRole("button", { name: /中文任务/ });
@@ -187,6 +325,26 @@ test("failed next page offers retry instead of a dead error line", async () => {
   );
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
   await waitFor(() => expect(screen.getByText("第二页")).toBeTruthy());
+});
+test("a repeated history cursor keeps the previous rows and offers one retry", async () => {
+  api.list
+    .mockResolvedValueOnce({ data: [row], nextCursor: "next" })
+    .mockResolvedValueOnce({
+      data: [{ ...row, id: "untrusted-page", name: "重复游标的页" }],
+      nextCursor: "next",
+    })
+    .mockResolvedValueOnce({
+      data: [{ ...row, id: "older-thread", name: "更早的会话" }],
+      nextCursor: null,
+    });
+  render(<ThreadList cwd="/fixture" />);
+  await screen.findByText("中文任务");
+  fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("游标");
+  expect(screen.queryByText("重复游标的页")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await screen.findByText("更早的会话");
+  expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
 });
 test("late pagination cannot insert rows from a previous project", async () => {
   let resolveOld!: (value: any) => void;
@@ -325,7 +483,10 @@ test("a project's history remains visible across composer provider changes and p
   }));
   render(<ThreadList cwd="/fixture" />);
   expect(await screen.findByText("后台运行会话")).toBeTruthy();
-  expect(api.list).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/fixture", modelProviders: [] }));
+  expect(api.list).toHaveBeenCalledWith(
+    expect.objectContaining({ cwd: "/fixture", modelProviders: [] }),
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
 });
 
 test("refreshes project history when leaving a project after a new thread reaches the database", async () => {

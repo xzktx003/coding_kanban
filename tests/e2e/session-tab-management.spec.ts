@@ -387,11 +387,9 @@ test("the tab context menu is usable from the keyboard", async ({ page }) => {
   await expect(menuButton).toBeFocused();
 });
 
-test("batch close affects only the clicked split group", async ({ page }) => {
-  test.setTimeout(60000);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  const fixture = await openTabs(page, 4);
+async function openSplitTabs(page: Page) {
   const groups = page.locator("[data-session-group]");
+  await expect(groups).toHaveCount(1);
   const body = groups.first().locator("[data-session-group-body]");
   const box = (await body.boundingBox())!;
   await page.locator('[data-tab-key="codex:ux-3"]').hover();
@@ -404,6 +402,78 @@ test("batch close affects only the clicked split group", async ({ page }) => {
   });
   await page.mouse.up();
   await expect(groups).toHaveCount(2);
+}
+
+for (const action of ["click", "Enter"] as const) {
+  test(`selecting a tab with ${action} in an inactive split group keeps the exact input target`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const fixture = await openTabs(page, 4);
+    const composer = page.locator(".session-codex-composer");
+    const editor = composer.locator("[contenteditable=true]");
+    const tab = page.locator('[data-tab-key="codex:ux-1"]');
+    await tab.click();
+    await expect(composer).toHaveAttribute("data-owner-thread", "ux-1");
+    await editor.fill("有一个属于左侧会话的草稿");
+    await page.locator('[data-tab-key="codex:ux-3"]').click();
+    await openSplitTabs(page);
+    const group = page.locator("[data-session-group]").filter({ has: tab });
+    await expect(group).toHaveAttribute("data-group-active", "false");
+    await expect(tab).toHaveAttribute("aria-selected", "false");
+    await expect(composer).toHaveAttribute("data-owner-thread", "ux-3");
+    await editor.fill("有一个属于右侧会话的草稿");
+
+    if (action === "click") await tab.click();
+    else await tab.press("Enter");
+
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(group).toHaveAttribute("data-group-active", "true");
+    await expect(composer).toHaveAttribute("data-owner-thread", "ux-1");
+    await expect(editor).toHaveText("有一个属于左侧会话的草稿");
+    await expect(editor).toBeFocused();
+    const rightBody = page.locator("[data-session-group-body]").last();
+    await rightBody.click({ position: { x: 20, y: 20 } });
+    await expect(composer).toHaveAttribute("data-owner-thread", "ux-3");
+    await expect(editor).toHaveText("有一个属于右侧会话的草稿");
+    expect(
+      fixture.calls.filter(({ path }) =>
+        /\/turn\/(start|steer|interrupt)$|\/thread\/(resume|archive)$/.test(path),
+      ),
+    ).toEqual([]);
+  });
+}
+
+test("closing an unselected tab in an inactive split group keeps the input destination", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const fixture = await openTabs(page, 4);
+  await openSplitTabs(page);
+  const composer = page.locator(".session-codex-composer");
+  const editor = composer.locator("[contenteditable=true]");
+  await expect(composer).toHaveAttribute("data-owner-thread", "ux-3");
+  await editor.fill("继续写右侧会话");
+  const row = page.locator('[data-session-drag-key="codex:ux-1"]');
+  await expect(row.getByRole("tab")).toHaveAttribute("aria-selected", "false");
+  await row.hover();
+  await row.getByRole("button", { name: /^关闭标签：/ }).click();
+  await expect(row).toHaveCount(0);
+  await expect(composer).toHaveAttribute("data-owner-thread", "ux-3");
+  await expect(editor).toHaveText("继续写右侧会话");
+  expect(
+    fixture.calls.filter(({ path }) =>
+      /\/turn\/(start|steer|interrupt)$|\/thread\/(resume|archive)$/.test(path),
+    ),
+  ).toEqual([]);
+});
+
+test("batch close affects only the clicked split group", async ({ page }) => {
+  test.setTimeout(60000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const fixture = await openTabs(page, 4);
+  await openSplitTabs(page);
+  const groups = page.locator("[data-session-group]");
   await expect(page.locator(".session-codex-composer")).toHaveAttribute(
     "data-owner-thread",
     "ux-3",

@@ -8,11 +8,7 @@ import {
   Plus,
   Search,
 } from "lucide-react";
-import {
-  useEffect,
-  useState,
-  type MouseEvent as ReactMouseEvent,
-} from "react";
+import { useEffect, useRef, useState } from "react";
 import { NewAgentButton } from "../common/NewAgentButton";
 import { useTranslation } from "react-i18next";
 import { SideBarBotPane } from "@session/components/bot";
@@ -32,11 +28,24 @@ import {
   SidebarFooter,
   SidebarHeader,
   SidebarTrigger,
+  useCloseMobileSidebar,
   useSidebar,
 } from "@session/components/ui/sidebar";
 import { useIsMobile } from "@session/hooks/use-mobile";
 import { isPhone } from "@session/hooks/runtime";
 import { useLayoutStore } from "@session/stores";
+import { useWorkspaceStore } from "@session/stores/useWorkspaceStore";
+import { usePairingStore } from "@session/stores/usePairingStore";
+import { useAgentInteractionVisible } from "@session/session-dom";
+import { onCodexOperationScopeInvalidated } from "@session/services/codexOperationScope";
+import {
+  captureNativeExecutionScope,
+  isNativeExecutionScopeCurrent,
+} from "@session/services/nativeTurnExecutionProof";
+import {
+  EMPTY_SIDEBAR_CODEX_ACTIVITY,
+  startSidebarCodexActivity,
+} from "@session/services/sidebarCodexActivity";
 import { UpdateIndicator } from "../../features/UpdateIndicator";
 import { SessionManagerDialog } from "../common/SessionManagerDialog";
 import {
@@ -48,10 +57,41 @@ import { UserInfo } from "./UserInfo";
 
 export function AppSideBar() {
   const mobile = useIsMobile();
-  const sidebar = useSidebar();
+  const { open, openMobile } = useSidebar();
+  const interactionVisible = useAgentInteractionVisible();
+  const projects = useWorkspaceStore((state) => state.projects);
+  const [codexActivity, setCodexActivity] = useState(EMPTY_SIDEBAR_CODEX_ACTIVITY);
+  const sidebarVisible = interactionVisible && (mobile ? openMobile : open);
+  const [catalogScope, setCatalogScope] = useState(0);
+  // Keep the requested depth, even when collapsing the sidebar unmounts its rows.
+  const projectPageDepths = useRef(new Map<string, number>());
+  useEffect(() => {
+    for (const path of projectPageDepths.current.keys())
+      if (!projects.includes(path)) projectPageDepths.current.delete(path);
+    setCodexActivity(EMPTY_SIDEBAR_CODEX_ACTIVITY);
+    if (sidebarVisible && projects.length) return startSidebarCodexActivity(projects, setCodexActivity);
+  }, [sidebarVisible, projects]);
+  const closeMobileSidebar = useCloseMobileSidebar();
   const { t } = useTranslation("sidebar");
   const { activeSidebarTab, sidebarMode, setHasSeenBotTab } = useLayoutStore();
   const [sessionManagerOpen, setSessionManagerOpen] = useState(false);
+  useEffect(() => {
+    let scope = captureNativeExecutionScope();
+    const invalidate = () => {
+      scope = captureNativeExecutionScope();
+      projectPageDepths.current.clear();
+      setCatalogScope((value) => value + 1);
+      setSessionManagerOpen(false);
+    };
+    const stopScope = onCodexOperationScopeInvalidated(invalidate);
+    const stopPairing = usePairingStore.subscribe(() => {
+      if (!isNativeExecutionScopeCurrent(scope)) invalidate();
+    });
+    return () => {
+      stopScope();
+      stopPairing();
+    };
+  }, []);
   const [botsOpen, setBotsOpen] = useState(sidebarMode === "bot");
   const [projectsOpen, setProjectsOpen] = useState(sidebarMode === "agent");
   // Only a phone drives a remote machine; a desktop is its own backend and has
@@ -113,22 +153,8 @@ export function AppSideBar() {
           </div>
         </SidebarHeader>
 
-        <SidebarContent
-          className="min-w-0 max-w-full overflow-x-hidden gap-0 px-0"
-          onClickCapture={(event: ReactMouseEvent<HTMLDivElement>) => {
-            if (!sidebar.isMobile || !sidebar.openMobile) return;
-            const target = event.target;
-            if (!(target instanceof Element)) return;
-            if (
-              !target.closest(".session-nav-row[role='button']") ||
-              target.closest(".session-row-menu")
-            ) {
-              return;
-            }
-            sidebar.setOpenMobile(false);
-          }}
-        >
-          <SideBarPinnedList />
+        <SidebarContent className="min-w-0 max-w-full overflow-x-hidden gap-0 px-0">
+          <SideBarPinnedList codexThreads={codexActivity.threads} />
 
           <Collapsible className="session-sidebar-projects" open={projectsOpen} onOpenChange={setProjectsOpen}>
             <div className="flex items-center px-1">
@@ -149,7 +175,12 @@ export function AppSideBar() {
               <SideBarProjectActions />
             </div>
             <CollapsibleContent>
-              <SideBarAgentList />
+              <SideBarAgentList
+                key={catalogScope}
+                codexActivity={codexActivity}
+                projectPageDepths={projectPageDepths.current}
+                visible={sidebarVisible}
+              />
             </CollapsibleContent>
           </Collapsible>
         </SidebarContent>
@@ -230,6 +261,7 @@ export function AppSideBar() {
       <SessionManagerDialog
         open={sessionManagerOpen}
         onOpenChange={setSessionManagerOpen}
+        onSessionOpened={closeMobileSidebar}
         defaultTab={activeSidebarTab === "cc" ? "cc" : "codex"}
       />
 

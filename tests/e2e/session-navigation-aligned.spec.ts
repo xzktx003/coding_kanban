@@ -27,7 +27,7 @@ test("approved navigation A aligns project and session surfaces and preserves in
     expect((await header.boundingBox())!.height).toBe(48);
   };
   await align();
-  await expect(header.locator('.session-identity-project')).toContainText('very-long-project');
+  await expect(header.getByRole('button', { name: /^项目详情：/ })).toContainText('very-long-project');
   await expect(page.locator('.session-project-context')).toHaveCount(0);
   await expect(header.getByRole("tablist")).toBeVisible();
   await expect(page.locator(".session-window-group > .session-tabs")).toHaveCount(1);
@@ -120,10 +120,10 @@ test('compact navigation exposes full titles, quiet actions, themed portals and 
     useAgentCenterStore.getState().addAgentCard({kind:'codex',id:'ux-1',cwd:'/fixture/other-project',preview:'另一个项目'});
   });
   await page.locator('[role=tab][data-tab-key="codex:ux-1"]').click();
-  await expect(page.locator('[aria-selected=true]').locator('..').locator('.session-identity-project')).toHaveText('other-project');
+  await expect(page.locator('[aria-selected=true]').locator('..').getByRole('button', { name: /^项目详情：/ })).toHaveText('other-project');
   await expect(page.locator('[role=tab]')).toHaveCount(2);
   await page.locator(`[role=tab][data-tab-key="${key}"]`).click();
-  await expect(page.locator('[aria-selected=true]').locator('..').locator('.session-identity-project')).toContainText('very-long-project');
+  await expect(page.locator('[aria-selected=true]').locator('..').getByRole('button', { name: /^项目详情：/ })).toContainText('very-long-project');
   await page.setViewportSize({width:900,height:1000});
   await page.getByRole('button',{name:'更多功能',exact:true}).click();
   for (const name of ['多会话网格', '会话列表']) await expect(page.getByRole('menuitem', { name, exact:true }).or(page.getByRole('menuitemradio',{name,exact:true}))).toBeVisible();
