@@ -3,31 +3,15 @@ import { installSessionUxFixture } from "./session-ux-fixture";
 import { openComposerStatus } from "./session-composer-actions";
 import { liveStream } from "./session-sse-fixture";
 import { writeFileSync } from "node:fs";
+async function subagentEntry(page: Page) {
+  const toolbarEntry = page.locator(".session-subagent-summary");
+  if (await toolbarEntry.isVisible()) return toolbarEntry;
+  await page.getByRole("button", { name: "附加文件", exact: true }).click();
+  return page.getByRole("button", { name: /^子智能体 · / });
+}
 async function openInspection(page: Page, list = true) {
-  const summary = page.locator(".session-subagent-summary");
-  if (await summary.isVisible()) {
-    await summary.click();
-    if (!list) await page.locator("[data-subagent-id]").first().click();
-    return;
-  } else {
-    const process = page
-      .getByRole("button", { name: /^工作过程$|^用时/ })
-      .first();
-    await process.click();
-    const created = page
-      .getByRole("button", { name: /已创建.*个智能体/ })
-      .first();
-    if ((await created.getAttribute("aria-expanded")) !== "true")
-      await created.click();
-    await page
-      .locator(".codex-activity-body")
-      .getByRole("button", { name: "Atlas", exact: true })
-      .click();
-  }
-  if (list)
-    await page
-      .getByRole("button", { name: "返回子代理列表", exact: true })
-      .click();
+  await (await subagentEntry(page)).click();
+  if (!list) await page.locator("[data-subagent-id]").first().click();
 }
 async function closeInspection(page: Page) {
   const panel = page.locator(".session-subagent-panel");
@@ -46,6 +30,8 @@ async function setup(
     oldRound?: boolean;
     approval?: boolean;
     poisonedRoot?: boolean;
+    openPanel?: boolean;
+    longParentReply?: boolean;
   } = {},
 ) {
   const children: any[] = [];
@@ -75,12 +61,20 @@ async function setup(
   });
   const pendingReads = new Set<import("@playwright/test").Request>();
   page.on("request", (r) => {
-    if (/\/thread\/(read|turns\/list)$/.test(new URL(r.url()).pathname))
+    if (
+      /\/(thread\/(read|turns\/list)|skills\/list|plugin\/installed)$/.test(
+        new URL(r.url()).pathname,
+      )
+    )
       pendingReads.add(r);
   });
   page.on("requestfinished", (r) => pendingReads.delete(r));
   page.on("requestfailed", (r) => {
-    if (pendingReads.has(r) && r.failure()?.errorText === "net::ERR_ABORTED")
+    if (
+      pendingReads.has(r) &&
+      r.failure()?.errorText === "net::ERR_ABORTED" &&
+      /\/thread\/(read|turns\/list)$/.test(new URL(r.url()).pathname)
+    )
       navigationAborts.push(Date.now());
     pendingReads.delete(r);
   });
@@ -236,6 +230,14 @@ async function setup(
       ],
     },
   ];
+  if (options.longParentReply) {
+    (fixture.threads[0] as any).turns[0].items.push({
+      id: "parent-reply",
+      type: "agentMessage",
+      phase: "final_answer",
+      text: "主会话历史正文，检查时保持原位置。\n\n".repeat(65),
+    });
+  }
   if (options.oldRound) {
     const spawn = (fixture.threads[0] as any).turns[0].items[0];
     (fixture.threads[0] as any).turns = [
@@ -363,7 +365,7 @@ async function setup(
   await expect(
     page.locator('[role=tab][data-tab-key="codex:ux-0"]'),
   ).toHaveAttribute("aria-selected", "true");
-  await openInspection(page);
+  if (options.openPanel !== false) await openInspection(page);
   (page as any).sessionOptFixture = {
     calls,
     get errors() {
@@ -641,14 +643,18 @@ for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 844 });
     const f = await setup(page);
     const panel = page.locator(".session-subagent-panel");
-    const summary = page.locator(".session-subagent-summary");
+    const returnTarget =
+      width === 390
+        ? page.getByRole("button", { name: "附加文件", exact: true })
+        : page.locator(".session-subagent-summary");
     await f.editor.fill("关闭面板后保留主会话草稿");
     await page.screenshot({ path: info.outputPath("list-close.png") });
     await panel
       .getByRole("button", { name: "关闭子智能体", exact: true })
       .click({ timeout: 3000 });
     await expect(panel).toHaveCount(0);
-    await expect(summary).toBeFocused();
+    await expect(returnTarget).toBeFocused();
+    const summary = await subagentEntry(page);
     await expect(summary).toHaveAttribute("aria-expanded", "false");
 
     await summary.click();
@@ -661,7 +667,7 @@ for (const width of [1440, 390]) {
       .getByRole("button", { name: "关闭子智能体", exact: true })
       .click();
     await expect(panel).toHaveCount(0);
-    await expect(summary).toBeFocused();
+    await expect(returnTarget).toBeFocused();
     await expect(f.editor).toHaveText("关闭面板后保留主会话草稿");
     await expect(
       page.locator('[role=tab][data-tab-key="codex:ux-0"]'),
@@ -681,27 +687,42 @@ for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 844 });
     const f = await setup(page);
     const panel = page.locator(".session-subagent-panel");
-    const summary = page.locator(".session-subagent-summary");
-    await summary.click();
+    const toggle = async (open: boolean) => {
+      const entry = await subagentEntry(page);
+      await expect(entry).toHaveAttribute("aria-expanded", String(open));
+      await entry.click();
+    };
+    await toggle(true);
     await expect(panel).toHaveCount(0, { timeout: 3000 });
-    await expect(summary).toHaveAttribute("aria-expanded", "false");
-    await summary.click();
+    await toggle(false);
     await expect(panel).toBeVisible();
-    await expect(summary).toHaveAttribute("aria-expanded", "true");
     await page.locator('[data-subagent-id="child-iris"]').click();
-    await summary.click();
+    await toggle(true);
     await expect(panel).toHaveCount(0);
-    await summary.click();
+    await toggle(false);
     await closeInspection(page);
     expect(f.errors).toEqual([]);
   });
 }
 
-test("mobile child panel returns using the same entry and preserves input", async ({
+test("mobile child panel opened from activity uses the full conversation width", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const f = await setup(page);
+  const f = await setup(page, { openPanel: false });
+  await page.getByRole("button", { name: /^工作过程$|^用时/ }).first().click();
+  const created = page
+    .getByRole("button", { name: /已创建.*个智能体/ })
+    .first();
+  if ((await created.getAttribute("aria-expanded")) !== "true")
+    await created.click();
+  await page
+    .locator(".codex-activity-body")
+    .getByRole("button", { name: "Atlas", exact: true })
+    .click();
+  const dock = page.getByRole("complementary", { name: "子智能体" });
+  expect((await dock.boundingBox())!.width).toBeGreaterThanOrEqual(375);
+  await dock.getByRole("button", { name: "返回子代理列表", exact: true }).click();
   await page.locator('[data-subagent-id="child-iris"]').click();
   await page
     .getByRole("button", { name: "返回子代理列表", exact: true })
@@ -717,6 +738,94 @@ test("mobile child panel returns using the same entry and preserves input", asyn
     fullPage: true,
   });
   expect(f.errors).toEqual([]);
+});
+
+test.describe("touch child inspector", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test("opens from the composer menu and restores the parent reading position and focus", async ({
+    page,
+  }, info) => {
+    const f = await setup(page, { openPanel: false, longParentReply: true });
+    const parent = page.locator('[data-codex-transcript-shell="ux-0"]');
+    const viewport = parent.locator('[data-slot="scroll-area-viewport"]');
+    const geometry = () =>
+      viewport.evaluate((el) => ({
+        width: el.clientWidth,
+        height: el.clientHeight,
+        scrollTop: el.scrollTop,
+      }));
+    await expect(viewport).toBeVisible();
+    await f.editor.fill("检查子智能体时保留主草稿");
+    await f.editor.blur();
+    const box = (await viewport.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, -420);
+    await expect(page.getByRole("button", { name: /回到最新/ })).toBeVisible();
+    const before = await geometry();
+    expect(before.scrollTop).toBeGreaterThan(0);
+    const attachment = page.getByRole("button", {
+      name: "附加文件",
+      exact: true,
+    });
+    const summary = page.getByRole("button", { name: /^子智能体 · / });
+    await expect(summary).toHaveCount(0);
+    await attachment.tap();
+    await expect(summary).toHaveAccessibleName("子智能体 · 2");
+    await expect
+      .poll(async () => (await summary.boundingBox())!.height)
+      .toBeGreaterThanOrEqual(44);
+    await summary.tap();
+    const dock = page.getByRole("complementary", { name: "子智能体" });
+    const close = dock.getByRole("button", {
+      name: "关闭子智能体",
+      exact: true,
+    });
+    await expect(close).toBeFocused();
+    expect((await close.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await dock.boundingBox())!.width).toBeGreaterThanOrEqual(
+      before.width,
+    );
+    await expect
+      .poll(() => viewport.evaluate((el) => !!el.closest("[inert]")))
+      .toBe(true);
+    expect(await geometry()).toEqual(before);
+    await page.screenshot({ path: info.outputPath("child-inspector.png") });
+
+    await dock.locator('[data-subagent-id="child-iris"]').tap();
+    const back = dock.getByRole("button", {
+      name: "返回子代理列表",
+      exact: true,
+    });
+    await expect(back).toBeFocused();
+    await page.setViewportSize({ width: 720, height: 844 });
+    await expect
+      .poll(() => viewport.evaluate((el) => !!el.closest("[inert]")))
+      .toBe(false);
+    expect((await dock.boundingBox())!.width).toBeLessThan(360);
+    await expect(back).toBeFocused();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect
+      .poll(() => viewport.evaluate((el) => !!el.closest("[inert]")))
+      .toBe(true);
+    await back.tap();
+    await expect(dock.locator('[data-subagent-id="child-iris"]')).toBeFocused();
+    await close.tap();
+    await expect(dock).toHaveCount(0);
+    await expect(attachment).toBeFocused();
+    await expect(f.editor).toHaveText("检查子智能体时保留主草稿");
+    expect(await geometry()).toEqual(before);
+    expect(
+      f.fixture.calls.filter(({ path }) =>
+        /thread\/resume|turn\/(start|steer|interrupt)|followups\/submit/.test(path),
+      ),
+    ).toEqual([]);
+    expect(f.errors).toEqual([]);
+  });
 });
 
 test("active and done sections list every descendant without a round filter", async ({
@@ -892,6 +1001,9 @@ test("nested descendants stay in the flat list and detail selection survives par
   await expect(page.locator(".session-subagent-panel")).toHaveCount(0);
   await page.locator('[role=tab][data-tab-key="codex:ux-0"]').click();
   await expect(page.getByRole("heading", { name: "Echo" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "返回子代理列表", exact: true }),
+  ).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.locator('[data-subagent-id="child-echo"]')).toBeFocused();
   expect(f.errors).toEqual([]);

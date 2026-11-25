@@ -132,6 +132,7 @@ export type ActivityRuntime = {
   turnId: string | null;
   threadId: string;
   terminal?: { turnId: string; status: TurnStatus };
+  answerStreamingTurnId?: string;
 };
 const turnKey = (owner: string, turn: string) => JSON.stringify([owner, turn]);
 const groupable = new Set([
@@ -406,6 +407,12 @@ export function groupThreadActivities(
         };
       });
     const first = entries[0];
+    if (
+      runtime?.threadId === first.threadId &&
+      runtime.answerStreamingTurnId === first.turnId &&
+      !entries.some((entry) => entry.pending)
+    )
+      closed = true;
     const live =
       !terminal &&
       (turn === "inProgress" ||

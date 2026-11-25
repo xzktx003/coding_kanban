@@ -95,6 +95,24 @@ it("does not steal a newer deliberate focus from another input", () => {
   expect(document.activeElement).toBe(other);
 });
 
+it("keeps focus in the restored child inspector when the composer schedules focus", () => {
+  const { root, flush } = focusFrame();
+  const panel = document.createElement("section");
+  panel.className = "session-subagent-panel";
+  const back = document.createElement("button");
+  panel.append(back);
+  document.body.append(panel);
+  roots.push(panel);
+  back.focus();
+
+  const focus = vi.fn(() => root.focus());
+  scheduleComposerAutoFocus(() => root, focus);
+  flush();
+
+  expect(focus).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(back);
+});
+
 for (const hidden of [false, true]) {
   it(`does not focus an editor that became ${hidden ? "hidden" : "disconnected"}`, () => {
     const { root, flush } = focusFrame();

@@ -117,6 +117,12 @@ async function installShortReply(
   page: Page,
   f: Awaited<ReturnType<typeof setup>>,
 ) {
+  const text = [
+    "[Readable link](https://example.com/readable)",
+    "Read this first section in the compact conversation.",
+    "Keep the remaining sections below it when following new output.",
+    "Return to the link from a different reading position.",
+  ].join("\n\n");
   await page.route(
     "**/api/session/api/codex/website-preview/capabilities",
     (r) => r.fulfill({ json: { supported: true } }),
@@ -141,7 +147,7 @@ async function installShortReply(
         {
           type: "agentMessage",
           id: "short-message",
-          text: "[Readable link](https://example.com/readable)",
+          text,
           phase: "final_answer",
         },
       ],
@@ -165,6 +171,9 @@ for (const width of [390, 700]) {
       const view = page
         .locator('[data-slot="scroll-area-viewport"]')
         .filter({ has: link });
+      await expect
+        .poll(() => view.evaluate((e) => e.scrollHeight - e.clientHeight))
+        .toBeGreaterThan(4);
       await expect
         .poll(() => view.evaluate((e) => e.scrollTop))
         .toBeGreaterThan(4);

@@ -65,11 +65,14 @@ test("late ACP permission failure preserves the current request feedback and ret
   await expect.poll(() => count).toBe(1);
   await select("new-session", "new-request", "允许当前请求");
   await page.getByRole("button", { name: "允许当前请求" }).click();
-  await expect(page.getByRole("alert")).toContainText("当前请求离线");
+  const approvalError = page
+    .getByRole("region", { name: "待审批操作" })
+    .getByRole("alert");
+  await expect(approvalError).toContainText("当前请求离线");
   releaseOld();
   await page.waitForTimeout(250);
-  await expect(page.getByRole("alert")).toContainText("当前请求离线");
-  await expect(page.getByRole("alert")).not.toContainText("旧请求离线");
+  await expect(approvalError).toContainText("当前请求离线");
+  await expect(approvalError).not.toContainText("旧请求离线");
   await expect(
     page.getByRole("button", { name: "允许当前请求" }),
   ).toBeEnabled();

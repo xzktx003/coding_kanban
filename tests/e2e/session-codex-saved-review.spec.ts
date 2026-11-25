@@ -78,7 +78,8 @@ for (const width of [1440, 390]) test.describe(`${width}px saved turn review`, (
       await expect(summary.locator(".session-file-change-row")).toHaveCount(0);
       await page.screenshot({ path: info.outputPath(`saved-footer-${width}-${theme}.png`), fullPage: true });
       await summary.getByRole("button", { name: "预览 file.py Diff", exact: true }).click();
-      await expect(page.locator('.codex-file-preview[data-slot="hover-card-content"]')).toBeVisible();
+      const preview = page.getByRole("dialog", { name: "file.py Diff 预览", exact: true });
+      await expect(preview).toBeVisible();
       await summary.getByRole("button", { name: "file.py", exact: true }).click();
       const review = page.getByRole("region", { name: "保存的轮次变更", exact: true });
       await expect(review).toBeVisible();
@@ -89,7 +90,7 @@ for (const width of [1440, 390]) test.describe(`${width}px saved turn review`, (
       await expect(review.locator('[data-diff-split="true"]')).toBeVisible();
       await expect(review.locator('[data-diff-side="old"] [data-old-line="80"]')).toContainText("before");
       await expect(review.locator('[data-diff-side="new"] [data-new-line="80"]')).toContainText("after");
-      await expect(page.locator('.codex-file-preview[data-slot="hover-card-content"]')).toHaveCount(0);
+      await expect(preview).toHaveCount(0);
       await page.screenshot({ path: info.outputPath(`saved-review-${width}-${theme}.png`), fullPage: true });
       await review.getByRole("button", { name: "撤销此轮保存的变更", exact: true }).click();
       await expect(page.getByRole("alertdialog")).toContainText(cwd);

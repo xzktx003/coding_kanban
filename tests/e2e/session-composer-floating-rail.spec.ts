@@ -3,8 +3,9 @@ import { installSessionUxFixture, seedSessionUx } from "./session-ux-fixture";
 import { liveStream } from "./session-sse-fixture";
 
 for (const size of [
-  { name: "desktop", width: 1440, height: 1000 },
-  { name: "phone", width: 393, height: 852 },
+  { name: "desktop", width: 1440, height: 1000, touch: false },
+  { name: "phone", width: 393, height: 852, touch: true },
+  { name: "unfolded", width: 720, height: 810, touch: true },
 ]) {
   test(`a changing composer rail preserves reading geometry on ${size.name}`, async ({
     page,
@@ -13,6 +14,7 @@ for (const size of [
     test.setTimeout(120_000);
     const fixture = await installSessionUxFixture(page, 2);
     const stream = await liveStream(page, baseURL!);
+    const touch = size.touch ? await page.context().newCDPSession(page) : null;
     try {
       let queueVisible = false,
         queueRevision = 0;
@@ -39,6 +41,7 @@ for (const size of [
         route.fulfill({ json: queueState() }),
       );
       await page.setViewportSize({ width: size.width, height: size.height });
+      await touch?.send("Emulation.setTouchEmulationEnabled", { enabled: true });
       await page.goto("/?mode=session", { waitUntil: "domcontentloaded" });
       await page
         .locator(".session-native-composer")
@@ -115,10 +118,42 @@ for (const size of [
       const input = page.locator(
         ".session-native-composer .session-composer-surface",
       );
+      const editor = input.locator("[contenteditable=true]");
+      const draft = "保留当前输入草稿";
+      await editor.fill(draft);
+      await editor.blur();
+      const jump = page.getByRole("button", { name: /回到最新/ });
+      const bottomGap = () =>
+        viewport.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        );
       await expect(viewport).toBeVisible({ timeout: 60_000 });
-      await viewport.evaluate((el) => {
-        el.scrollTop = Math.max(0, (el.scrollHeight - el.clientHeight) / 2);
-      });
+      await expect(page.getByText(/固定消息 19/)).toBeInViewport();
+      await expect.poll(bottomGap).toBeLessThanOrEqual(1);
+      const box = (await viewport.boundingBox())!;
+      const x = Math.round(box.x + box.width * 0.35);
+      const y = Math.round(box.y + box.height * 0.35);
+      if (touch) {
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [{ x, y }],
+        });
+        for (const offset of [28, 56, 84, 112, 140, 168]) {
+          await touch.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x, y: y + offset }],
+          });
+        }
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+      } else {
+        await page.mouse.move(x, y);
+        await page.mouse.wheel(0, -480);
+      }
+      await expect.poll(bottomGap).toBeGreaterThan(40);
+      await expect(jump).toBeVisible();
       await page.waitForTimeout(400);
       const beforeViewport = await viewport.boundingBox();
       const beforeInput = await input.boundingBox();
@@ -218,10 +253,40 @@ for (const size of [
       expect(subtleToggle.text).toBe("");
       expect(subtleToggle.background).toBe("rgba(0, 0, 0, 0)");
       expect(subtleToggle.border).toBe("0px");
-      expect(subtleToggle.width).toBeLessThanOrEqual(40);
+      if (touch) expect(subtleToggle.width).toBeGreaterThanOrEqual(44);
+      else expect(subtleToggle.width).toBeLessThanOrEqual(40);
       await page.screenshot({
         path: info.outputPath(`${size.name}-expanded.png`),
       });
+      const jumpClearance = () =>
+        jump.evaluate((button) => {
+          const rail = document.querySelector("[data-composer-rail]")!;
+          const box = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            box.left + box.width / 2,
+            box.top + box.height / 2,
+          );
+          const canvas = document.createElement("canvas");
+          const context = canvas.getContext("2d")!;
+          context.fillStyle = getComputedStyle(button).backgroundColor;
+          context.fillRect(0, 0, 1, 1);
+          return {
+            target: button.contains(hit)
+              ? "jump"
+              : hit?.closest("[data-composer-rail]")
+                ? "composer rail"
+                : hit?.tagName,
+            clearance: Math.round(rail.getBoundingClientRect().top - box.bottom),
+            height: box.height,
+            backgroundAlpha: context.getImageData(0, 0, 1, 1).data[3],
+          };
+        });
+      await expect
+        .poll(jumpClearance)
+        .toMatchObject({ target: "jump", backgroundAlpha: 255 });
+      expect((await jumpClearance()).clearance).toBeGreaterThanOrEqual(4);
+      if (touch) expect((await jumpClearance()).height).toBeGreaterThanOrEqual(44);
+      const expandedJumpY = (await jump.boundingBox())!.y;
       const toggle = rail.getByRole("button", { name: "收起提示" });
       await toggle.focus();
       await page.keyboard.press("Enter");
@@ -229,6 +294,9 @@ for (const size of [
         rail.getByRole("button", { name: "展开提示" }),
       ).toHaveAttribute("aria-expanded", "false");
       await expect(rail.getByText("布局验收队列")).toBeHidden();
+      await expect
+        .poll(async () => (await jump.boundingBox())?.y ?? 0)
+        .toBeGreaterThan(expandedJumpY + 4);
       expect(
         Math.abs(
           (await viewport.boundingBox())!.height - beforeViewport!.height,
@@ -241,14 +309,32 @@ for (const size of [
       ).toBeLessThanOrEqual(1);
       await page.keyboard.press("Enter");
       await expect(rail.getByText("布局验收队列")).toBeVisible();
-      await viewport.evaluate((el) => {
-        el.scrollTop = el.scrollHeight;
-      });
-      const bottomGap = () =>
-        viewport.evaluate(
-          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
-        );
-      expect(await bottomGap()).toBeLessThanOrEqual(1);
+      if (size.name === "phone") {
+        await page.setViewportSize({ width: size.width, height: 360 });
+      }
+      if (touch) {
+        await expect.poll(jumpClearance).toMatchObject({ target: "jump" });
+        const box = (await jump.boundingBox())!;
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [
+            { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+          ],
+        });
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+      } else {
+        await jump.click();
+      }
+      await expect.poll(bottomGap).toBeLessThanOrEqual(1);
+      await expect(jump).toHaveCount(0);
+      await expect(editor).toHaveText(draft);
+      if (size.name === "phone") {
+        await page.setViewportSize({ width: size.width, height: size.height });
+        await expect.poll(bottomGap).toBeLessThanOrEqual(1);
+      }
       queueVisible = false;
       queueRevision++;
       await page.evaluate(
@@ -273,6 +359,7 @@ for (const size of [
         ),
       ).toEqual([]);
     } finally {
+      await touch?.detach();
       await stream.close();
     }
   });

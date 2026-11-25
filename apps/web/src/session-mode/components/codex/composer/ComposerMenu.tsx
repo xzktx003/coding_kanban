@@ -50,6 +50,7 @@ import { notifyNativeFilePickerError } from "@session/features/native-notificati
 import { useWorkspaceStore } from "@session/stores/useWorkspaceStore";
 import { composerDrafts } from "./v2/drafts";
 import { OptionalSessionPanel } from "../../layout/OptionalSessionPanel";
+import { SubagentSummary } from "@session/features/subagents/SubagentSummary";
 const ProjectReferencePicker = lazy(() => import("@session/features/files/ProjectReferencePicker").then((module) => ({ default: module.ProjectReferencePicker })));
 
 interface SelectFilesMenuItemProps {
@@ -162,6 +163,7 @@ function MentionMenuItem({ item, onInsert }: MentionMenuItemProps) {
 
 export interface ComposerMenuProps {
   owner: string;
+  subagentRoot?: string | null;
   onImageFilesSelected?: (files: File[]) => void;
   onImagesSelected?: (paths: string[]) => void;
   onFilesSelected?: (paths: string[]) => void;
@@ -185,6 +187,7 @@ function ComposerMenuItems({ children }: { children: () => ReactNode }) {
 
 export function ComposerMenu({
   owner,
+  subagentRoot,
   onImageFilesSelected,
   onImagesSelected,
   onFilesSelected,
@@ -264,6 +267,7 @@ export function ComposerMenu({
             variant="ghost"
             size="icon"
             aria-label="附加文件"
+            data-composer-attachments=""
           >
             <NativeComposerIcon name="plus" />
           </Button>
@@ -313,6 +317,16 @@ export function ComposerMenu({
                 <ImageIcon className="w-4 h-4" />
                 <span>附加照片或视频</span>
               </Button>
+              {subagentRoot && (
+                <SubagentSummary
+                  root={subagentRoot}
+                  inMenu
+                  onSelect={(wasOpen) => {
+                    if (wasOpen) setOpenState(false);
+                    else closeForAction();
+                  }}
+                />
+              )}
               {actions?.(
                 () => setOpenState(false),
                 persistentMenu ? (

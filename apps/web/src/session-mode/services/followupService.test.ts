@@ -24,6 +24,8 @@ import {
   beginDeliveryEcho,
   reconcileDeliveryEchoes,
 } from "../stores/useCodexDeliveryStore";
+import { useCodexSteeringStore } from "../stores/useCodexSteeringStore";
+import { invalidateCodexOperationScope } from "./codexOperationScope";
 import {
   followupService,
   followupParameters,
@@ -98,6 +100,7 @@ beforeEach(() => {
   useThreadModelStore.setState({ threads: {} });
   useFollowupStore.setState({ threads: {}, errors: {} });
   useCodexDeliveryStore.setState({ entries: {} });
+  useCodexSteeringStore.setState({ echoes: [] });
   useCodexStore.setState({
     turnTimingMap: {},
     threadStatusMap: {},
@@ -159,6 +162,115 @@ it("keeps uncertain delivery after a generic 500 or missing acknowledgement", as
     Object.values(useCodexDeliveryStore.getState().entries),
   ).toMatchObject([{ status: "uncertain" }]);
 });
+it("keeps an in-turn echo uncertain until a later read confirms the same client and turn", async () => {
+  const result = {
+    authority: "native", revision: 1, paused: null, items: [],
+  };
+  let id = "";
+  api.postJsonWithOptions.mockImplementationOnce(async (_path, data) => {
+    id = data.id;
+    expect(useCodexSteeringStore.getState().echoes).toMatchObject([{
+      clientId: id, turnId: "active", status: "submitting",
+    }]);
+    return { ...result, accepted: { id, status: "sent", turnId: "different" } };
+  });
+  await expect(followupService.submit(
+    "codex:a", { revision: 1, writeId: "edit3_00000000-0000-4000-8000-000000000001" },
+    "a", "补充", [], "steer", "active", {},
+  )).rejects.toThrow("引导回执待核对");
+  expect(useCodexSteeringStore.getState().echoes).toMatchObject([{ status: "uncertain" }]);
+  const receipt = { id, threadId: "a", status: "sent", receiptOnly: true };
+  api.getJsonWithOptions
+    .mockResolvedValueOnce({ ...result, items: [{ ...receipt, turnId: "different" }] })
+    .mockResolvedValueOnce({ ...result, revision: 2, items: [{ ...receipt, turnId: "active" }] });
+  await followupService.load("a");
+  expect(useCodexSteeringStore.getState().echoes).toMatchObject([{ status: "uncertain" }]);
+  await followupService.load("a");
+  expect(useCodexSteeringStore.getState().echoes).toMatchObject([{ status: "sent" }]);
+  expect(api.postJsonWithOptions).toHaveBeenCalledOnce();
+});
+
+it("removes a steering preview if saving the captured draft fails before dispatch", async () => {
+  const verifyDraft = vi.fn().mockRejectedValue(new Error("草稿无法保存"));
+  const pending = followupService.submit(
+    "codex:a", { revision: 1, writeId: "edit3_00000000-0000-4000-8000-000000000001" },
+    "a", "保留这条草稿", [], "steer", "active", {}, undefined, undefined, { verifyDraft },
+  );
+  expect(useCodexSteeringStore.getState().echoes).toMatchObject([
+    { threadId: "a", turnId: "active", text: "保留这条草稿", status: "submitting" },
+  ]);
+  await expect(pending).rejects.toThrow("草稿无法保存");
+  expect(useCodexSteeringStore.getState().echoes).toHaveLength(0);
+  expect(api.postJsonWithOptions).not.toHaveBeenCalled();
+  expect(useCodexDeliveryStore.getState().entries).toEqual({});
+});
+
+it.each(["owned", "external"] as const)(
+  "shares one queued steering preview and dispatches only with %s access",
+  async (state) => {
+    const snapshot = {
+      authority: "native" as const, revision: 1, paused: null,
+      items: [{
+        id: "native_queued", nativeQueuedSubmissionId: "queued", threadId: "a",
+        text: "从队列引导", images: [], parameters: {}, mode: "queue" as const,
+        status: "queued" as const, createdAt: 1, fingerprint: "fixture",
+      }],
+    };
+    useFollowupStore.setState({ threads: { a: snapshot } });
+    let release!: (response: Awaited<ReturnType<typeof threadAccess>>) => void;
+    vi.mocked(threadAccess).mockImplementationOnce(() =>
+      new Promise((resolve) => { release = resolve; }),
+    );
+    const accepted = { ...snapshot, revision: 2, items: [] };
+    api.getJsonWithOptions.mockResolvedValue(state === "owned" ? accepted : snapshot);
+    api.postJsonWithOptions.mockImplementationOnce(async (_path, { operationId }) => ({
+      ...accepted, operation: { id: operationId, status: "accepted" },
+    }));
+    const action = { type: "steer", id: "native_queued", expectedTurnId: "active" } as const;
+    const result = Promise.allSettled([
+      followupService.change("a", 1, action),
+      followupService.change("a", 1, action),
+    ]);
+    expect(useCodexSteeringStore.getState().echoes).toMatchObject([
+      { threadId: "a", turnId: "active", text: "从队列引导", status: "submitting" },
+    ]);
+    expect(api.postJsonWithOptions).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(threadAccess).toHaveBeenCalledOnce());
+    release({ state, generation: 1, reason: "" });
+    const results = await result;
+    const echoes = useCodexSteeringStore.getState().echoes;
+    if (state === "owned") {
+      expect(results.map((entry) => entry.status)).toEqual(["fulfilled", "fulfilled"]);
+      expect(api.postJsonWithOptions).toHaveBeenCalledOnce();
+      expect(echoes).toMatchObject([{ status: "sent" }]);
+    } else {
+      expect(results.map((entry) => entry.status)).toEqual(["rejected", "rejected"]);
+      expect(api.postJsonWithOptions).not.toHaveBeenCalled();
+      expect(echoes).toHaveLength(0);
+      expect(useFollowupStore.getState().threads.a).toEqual(snapshot);
+    }
+  },
+);
+
+it("clears a steering echo on scope invalidation and ignores the old acknowledgement", async () => {
+  api.postJsonWithOptions.mockImplementationOnce(async (_path, { id }) => {
+    expect(useCodexSteeringStore.getState().echoes).toMatchObject([{
+      clientId: id, status: "submitting",
+    }]);
+    invalidateCodexOperationScope();
+    expect(useCodexSteeringStore.getState().echoes).toHaveLength(0);
+    return {
+      authority: "native", revision: 1, paused: null, items: [],
+      accepted: { id, status: "sent", turnId: "active" },
+    };
+  });
+  await expect(followupService.submit(
+    "codex:a", { revision: 1, writeId: "edit3_00000000-0000-4000-8000-000000000001" },
+    "a", "另一个账号不应收到的补充", [], "steer", "active", {},
+  )).rejects.toThrow("连接目标已切换");
+  expect(useCodexSteeringStore.getState().echoes).toHaveLength(0);
+});
+
 it("accepts a native fast receipt without waiting for the full queue snapshot", async () => {
   api.postJsonWithOptions.mockImplementationOnce(async (_path, data) => ({
     authority: "native",

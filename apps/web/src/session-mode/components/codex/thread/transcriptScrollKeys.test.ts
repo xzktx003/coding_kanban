@@ -41,6 +41,18 @@ describe("transcript keyboard scroll ownership", () => {
     event.preventDefault();
     expect(isTranscriptScrollKey(event)).toBe(false);
   });
+  it("leaves select navigation and Space activation with their controls", () => {
+    const select = document.createElement("select");
+    const button = document.createElement("button");
+    const roleButton = document.createElement("div");
+    const label = document.createElement("span");
+    roleButton.setAttribute("role", "button");
+    roleButton.append(label);
+    expect(intent(select, { key: "PageUp" })).toBe(false);
+    expect(intent(button, { key: " ", shiftKey: true })).toBe(false);
+    expect(intent(label, { key: " " })).toBe(false);
+    expect(intent(button, { key: "PageUp" })).toBe(true);
+  });
   it("does not interpret IME navigation as conversation scrolling", () => {
     expect(
       intent(document.createElement("div"), {

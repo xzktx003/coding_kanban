@@ -256,6 +256,19 @@ describe("appendTranscriptEvent", () => {
     expect(events).toEqual([agentCompleted("question", "", "turn", question)]);
   });
 
+  it("keeps a compacted reply when its delayed item completion is blank", () => {
+    const partial = agentDelta("answer", "streamed text");
+    const ended = turnCompleted([]);
+    const before = [partial, ended];
+    const after = appendTranscriptEvent(before, agentCompleted("answer", ""));
+    expect(after).toEqual([
+      agentCompleted("answer", "streamed text", "turn", {
+        transcriptPartialText: true,
+      }),
+      ended,
+    ]);
+  });
+
   it("materializes missing turn items and strips nested turn item payloads", () => {
     const userItem = {
       type: "userMessage",

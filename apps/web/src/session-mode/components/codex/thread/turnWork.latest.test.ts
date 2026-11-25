@@ -51,18 +51,40 @@ const events = [
     message: "visible warning",
   }),
 ];
-function project(opened = new Set<string>()) {
+function project(opened = new Set<string>(), input = events) {
   return projectTurnWork(
-    groupThreadActivities(buildThreadRows(events), events, {
+    groupThreadActivities(buildThreadRows(input), input, {
       threadId: "thread",
       turnId: "turn",
       running: true,
     }),
-    events,
+    input,
     undefined,
     opened,
   );
 }
+
+it("keeps identified commentary in the live preview when an older record has no phase", () => {
+  const legacy = event("item/completed", {
+    threadId: "thread",
+    turnId: "turn",
+    item: { type: "agentMessage", id: "unclassified", text: "legacy record" },
+  });
+  const mixed = [...events, legacy];
+  const compact = project(new Set(), mixed);
+  expect(compact.some((row) => row.key.includes("latest"))).toBe(true);
+  expect(compact.some((row) => row.key.includes("unclassified"))).toBe(false);
+  expect(
+    project(new Set([turnWorkKey("thread", "turn")]), mixed).some((row) =>
+      row.key.includes("unclassified"),
+    ),
+  ).toBe(true);
+  expect(
+    project(new Set(), [events[0], legacy]).some((row) =>
+      row.key.includes("unclassified"),
+    ),
+  ).toBe(true);
+});
 it("shows only the latest progress and current tool by default while retaining warnings", () => {
   const rows = project();
   expect(rows.find((row) => row.work)?.work).toMatchObject({

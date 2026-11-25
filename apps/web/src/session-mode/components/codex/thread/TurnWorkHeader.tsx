@@ -3,7 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAgentInteractionVisible } from "@session/session-dom";
 import type { TurnRetryNotice } from "../stores/types";
-import { TurnOutputNotice } from "./TurnOutputNotice";
+import { TurnOutputNotice, useTurnWaitingForOutput } from "./TurnOutputNotice";
 import type { TurnWork } from "./turnWork";
 import "./turnWork.css";
 
@@ -33,20 +33,23 @@ export function TurnWorkHeader({
   onToggle,
   retryNotice,
   hasLiveMessage = false,
+  blocked = false,
 }: {
   work: TurnWork;
   onToggle(): void;
   retryNotice?: TurnRetryNotice;
   hasLiveMessage?: boolean;
+  blocked?: boolean;
 }) {
   const { i18n, t } = useTranslation("thread");
   const [, tick] = useState(0);
   const visible = useAgentInteractionVisible();
+  const hasProcess = work.processKeys.size > 0;
   useEffect(() => {
-    if (!work.running || !visible || work.startedAtMs === null) return;
+    if (!work.running || !hasProcess || !visible || work.startedAtMs === null) return;
     const timer = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(timer);
-  }, [work.running, work.startedAtMs, visible]);
+  }, [work.running, work.startedAtMs, visible, hasProcess]);
   const elapsed =
     work.running && work.startedAtMs !== null
       ? Math.max(0, Date.now() - work.startedAtMs)
@@ -57,15 +60,10 @@ export function TurnWorkHeader({
       : t(work.running ? "workingFor" : "workedFor", {
           time: formatTurnWorkTime(elapsed, i18n.language),
         });
-  const hasProcess = work.processKeys.size > 0;
-  const waiting =
-    !hasProcess &&
-    work.startedAtMs !== null &&
-    Number.isFinite(work.startedAtMs) &&
-    work.startedAtMs >= 0 &&
-    elapsed !== null &&
-    elapsed >= 30_000 &&
-    !hasLiveMessage;
+  const waiting = useTurnWaitingForOutput(
+    work.running && !hasProcess && !hasLiveMessage && !blocked,
+    work.startedAtMs,
+  );
   const notice = work.running && (
     <TurnOutputNotice
       threadId={work.threadId}
@@ -81,7 +79,7 @@ export function TurnWorkHeader({
         data-running={work.running || undefined}
         data-turn-work={work.turnId}
       >
-        <span role={work.running ? "status" : undefined}>{label}</span>
+        {!work.running && <span>{label}</span>}
         {notice}
       </div>
     );

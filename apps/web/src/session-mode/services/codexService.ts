@@ -10,7 +10,7 @@ import {
   CODEX_TRANSCRIPT_MAX_EVENTS,
 } from "./codexTranscriptMemoryBudget";
 import {
-  memoryHistoryWindows,
+  activeHistoryReadingBudget,
   transcriptBudgetRecoveryCursor,
 } from "./sessionMemoryHistory";
 import { threadPermissionParameters } from "./threadPermissionProjection";
@@ -94,6 +94,7 @@ import {
   acknowledgeDeliveryEchoes,
   deliveredClientIds,
 } from "@session/stores/useCodexDeliveryStore";
+import { clearSteeringEchoes } from "@session/stores/useCodexSteeringStore";
 import { revealNewQuestion } from "@session/features/async-questions/arrival";
 import {
   enqueueSessionRead,
@@ -1111,21 +1112,22 @@ export const codexService = {
     const cached =
       !restoringEvicted &&
       Boolean(useCodexStore.getState().historyLoadedMap[threadId]);
-    useCodexStore.setState((state) =>
-      state.historyLoadingMap[threadId] === !cached &&
-      !state.historyErrorMap[threadId]
-        ? state
-        : {
-            historyLoadingMap: {
-              ...state.historyLoadingMap,
-              [threadId]: !cached,
-            },
-            historyErrorMap: {
-              ...state.historyErrorMap,
-              [threadId]: undefined,
-            },
-          },
-    );
+    useCodexStore.setState((state) => {
+      // Keep the settled view on screen across background retries. The next
+      // accepted response can replace the warning without flashing a loader.
+      const previousError = state.historyErrorMap[threadId];
+      const error = options?.background ? previousError : undefined;
+      const loading = !cached && !error;
+      if (
+        state.historyLoadingMap[threadId] === loading &&
+        previousError === error
+      )
+        return state;
+      return {
+        historyLoadingMap: { ...state.historyLoadingMap, [threadId]: loading },
+        historyErrorMap: { ...state.historyErrorMap, [threadId]: error },
+      };
+    });
     setSessionChecking(threadId, true);
     const pending = (async () => {
       if (!isReadSourceCurrent()) throw new HistoryReadScopeChangedError();
@@ -1258,20 +1260,25 @@ export const codexService = {
           );
       // Bound the first publication, not only a later governor pass. A cold
       // transcript can otherwise reach Markdown/DOM before the 250ms timer.
+      // An accepted older page already pins its turns for the active reader.
+      // Apply that reading budget before publishing so dense pages can advance.
+      const historyBudget =
+        activeHistoryReadingBudget(threadId, current.currentThreadId) ?? {
+          maxBytes: CODEX_TRANSCRIPT_MAX_BYTES,
+          targetBytes: CODEX_TRANSCRIPT_MAX_BYTES / 2,
+          maxEvents: CODEX_TRANSCRIPT_MAX_EVENTS,
+          targetEvents: CODEX_TRANSCRIPT_MAX_EVENTS / 2,
+        };
       const bounded = compactCodexTranscript(mergedEvents, {
-        maxBytes: CODEX_TRANSCRIPT_MAX_BYTES,
-        targetBytes: CODEX_TRANSCRIPT_MAX_BYTES / 2,
-        maxEvents: CODEX_TRANSCRIPT_MAX_EVENTS,
-        targetEvents: CODEX_TRANSCRIPT_MAX_EVENTS / 2,
+        ...historyBudget,
         activeTurnId:
           current.turnTimingMap[threadId]?.status === "inProgress"
             ? current.turnTimingMap[threadId].turnId
             : undefined,
-        protectedTurnIds: memoryHistoryWindows.get(threadId),
       });
-      if (bounded.estimatedBytes > CODEX_TRANSCRIPT_MAX_BYTES)
+      if (bounded.estimatedBytes > historyBudget.maxBytes)
         throw new Error(
-          "会话显示数据超过 8 MiB，已阻止加载以保护页面；请分批查看历史或移除过大的内联附件后重试。",
+          `会话显示数据超过 ${historyBudget.maxBytes / (1024 * 1024)} MiB，已阻止加载以保护页面；请分批查看历史或移除过大的内联附件后重试。`,
         );
       const reconciledEvents = bounded.events;
       const recoveryCursor = transcriptBudgetRecoveryCursor(bounded);
@@ -1304,9 +1311,14 @@ export const codexService = {
         reconciledEvents === current.events[threadId] &&
         JSON.stringify(restored.turnTimingMap?.[threadId]) ===
           JSON.stringify(current.turnTimingMap[threadId]);
+      const historyErrorMap =
+        current.historyErrorMap[threadId] === undefined
+          ? current.historyErrorMap
+          : { ...current.historyErrorMap, [threadId]: undefined };
       if (!unchanged)
         useCodexStore.setState({
           ...restored,
+          historyErrorMap,
           ...(itemPage
             ? {
                 turnTimingMap: current.turnTimingMap,
@@ -1338,6 +1350,8 @@ export const codexService = {
               }
             : {}),
         });
+      else if (historyErrorMap !== current.historyErrorMap)
+        useCodexStore.setState({ historyErrorMap });
       // A warm read can discover a question before its delayed SSE event.
       // Cold history and earlier pages stay passive; source IDs and presentation
       // state retain collapse/replay protection in the shared arrival handler.
@@ -1375,14 +1389,14 @@ export const codexService = {
           throw new HistoryReadScopeChangedError();
         }
         if (resumeVersions.get(threadId) !== version) return;
-        if (resumeVersions.get(threadId) === version)
-          useCodexStore.setState((state) => ({
-            historyErrorMap: {
-              ...state.historyErrorMap,
-              [threadId]:
-                error instanceof Error ? error.message : String(error),
-            },
-          }));
+        const message = error instanceof Error ? error.message : String(error);
+        useCodexStore.setState((state) =>
+          state.historyErrorMap[threadId] === message
+            ? state
+            : {
+                historyErrorMap: { ...state.historyErrorMap, [threadId]: message },
+              },
+        );
         console.error("[CodexService] threadResume error:", error);
         throw error;
       })
@@ -1600,6 +1614,7 @@ export const codexService = {
       const response = await threadRollback(params);
       clearAsyncQuestions(threadId);
       clearDeliveryEchoes(threadId);
+      clearSteeringEchoes(threadId);
       // A pre-rollback history request must not restore discarded turns later.
       invalidateTranscriptCache(`codex:${threadId}`);
       resumeVersions.delete(threadId);

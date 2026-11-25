@@ -2,11 +2,12 @@ import { expect, test, type Page } from "@playwright/test";
 import { installSessionUxFixture, seedSessionUx } from "./session-ux-fixture";
 
 const cwd = "/fixture/captured-owner";
+const turnId = "exploration-turn";
 const command = (id: string, action: any, status = "completed") => ({
   method: status === "inProgress" ? "item/started" : "item/completed",
   params: {
     threadId: "ux-0",
-    turnId: "exploration-turn",
+    turnId,
     startedAtMs: Date.now(),
     item: {
       type: "commandExecution",
@@ -30,14 +31,19 @@ const reply = {
   method: "item/completed",
   params: {
     threadId: "ux-0",
-    turnId: "exploration-turn",
-    item: { type: "agentMessage", id: "reply", text: "核对已完成。" },
+    turnId,
+    item: {
+      type: "agentMessage",
+      id: "reply",
+      phase: "commentary",
+      text: "核对已完成。",
+    },
   },
 };
 
 async function state(page: Page, theme: string, events: any[]) {
   await page.evaluate(
-    async ({ theme, events }) => {
+    async ({ theme, events, turnId }) => {
       const module = (path: string) =>
         import(
           performance
@@ -78,9 +84,20 @@ async function state(page: Page, theme: string, events: any[]) {
         historyLoadedMap: { "ux-0": true },
         historyLoadingMap: {},
         currentThreadId: "ux-0",
+        currentTurnId: turnId,
+        threadStatusMap: { "ux-0": { type: "active", activeFlags: [] } },
+        turnTimingMap: {
+          "ux-0": {
+            turnId,
+            status: "inProgress",
+            startedAtMs: events[0].params.turn.startedAt * 1000,
+            completedAtMs: null,
+            durationMs: null,
+          },
+        },
       });
     },
-    { theme, events },
+    { theme, events, turnId },
   );
 }
 
@@ -96,6 +113,14 @@ for (const width of [1440, 390])
         page.on("pageerror", (error) => errors.push(error.message));
         await installSessionUxFixture(page);
         const reads: { root: string; path: string }[] = [];
+        await page.route("**/api/session/workspace-files/resolve", (route) => {
+          const reference = route.request().postDataJSON();
+          expect(reference).toEqual({
+            root: cwd,
+            path: `${cwd}/100%done:a.md`,
+          });
+          return route.fulfill({ json: reference });
+        });
         await page.route(
           "**/api/session/workspace-files/read",
           async (route) => {
@@ -121,6 +146,18 @@ for (const width of [1440, 390])
           .waitFor({ timeout: 60000 });
         await seedSessionUx(page);
         const events = [
+          {
+            method: "turn/started",
+            params: {
+              threadId: "ux-0",
+              turn: {
+                id: turnId,
+                status: "inProgress",
+                startedAt: Date.now() / 1000,
+                items: [],
+              },
+            },
+          },
           command("read", read("100%done:a.md")),
           command("search", {
             type: "search",
@@ -136,6 +173,9 @@ for (const width of [1440, 390])
           reply,
         ];
         await state(page, theme, events);
+        const work = page.locator(`[data-turn-work="${turnId}"]`);
+        await expect(work).toHaveAttribute("aria-expanded", "false");
+        await work.click();
         const header = page.getByRole("button", {
           name: "已读取文件",
           exact: true,
@@ -173,7 +213,9 @@ for (const width of [1440, 390])
         await state(page, theme, updated);
         await expect(header).toHaveAttribute("aria-expanded", "true");
         await expect(
-          page.locator('.codex-cadenced-shimmer').filter({ hasText: "正在读取 pending.ts" }),
+          page
+            .locator(".codex-cadenced-shimmer")
+            .filter({ hasText: "正在读取 pending.ts" }),
         ).toBeVisible();
         await expect(
           page
@@ -207,72 +249,43 @@ for (const width of [1440, 390])
             await import("/src/session-mode/stores/useWorkspaceStore.ts");
           return useWorkspaceStore.getState().cwd;
         });
-        // Vite can keep a timestamped import and a bare test import as separate
-        // modules. Observe the store actually imported by the mounted renderer.
-        await page.evaluate(async () => {
-          const resource =
-            performance
-              .getEntriesByType("resource")
-              .findLast(
-                (entry) =>
-                  new URL(entry.name).pathname ===
-                  "/src/session-mode/components/codex/items/CommandActionItem.tsx",
-              )?.name ??
-            "/src/session-mode/components/codex/items/CommandActionItem.tsx";
-          const source = await (await fetch(resource)).text();
-          const dependency = source.match(
-            /import \{ useEditorStore \} from "([^"]+)"/,
-          )?.[1];
-          if (!dependency)
-            throw new Error(
-              "Mounted command renderer editor dependency missing",
-            );
-          (window as any).ownedEditorDependency = dependency;
-          const { useEditorStore } = await import(dependency);
-          (window as any).ownedReveals = [];
-          useEditorStore.subscribe((state) => {
-            if (state.revealLocation)
-              (window as any).ownedReveals.push(state.revealLocation);
-          });
+        const file = page.getByRole("link", {
+          name: "100%done:a.md",
+          exact: true,
         });
-        await page
-          .getByRole("link", { name: "100%done:a.md", exact: true })
-          .click();
+        if (width === 390) await file.tap();
+        else await file.press("Enter");
+        await expect
+          .poll(() => reads)
+          .toContainEqual({ root: cwd, path: `${cwd}/100%done:a.md` });
+        const editor = page.locator(".ace_editor:visible");
+        await expect(editor).toContainText("文件跳转验收正文");
+        await expect
+          .poll(() =>
+            editor.evaluate(
+              (el) => (el as any).env.editor.getCursorPosition().row,
+            ),
+          )
+          .toBe(0);
         const target = await page.evaluate(async () => {
-          const { useEditorStore } = await import(
-            (window as any).ownedEditorDependency
-          );
           const { useWorkspaceStore } =
             await import("/src/session-mode/stores/useWorkspaceStore.ts");
           const { useCodexStore } =
             await import("/src/session-mode/components/codex/stores/index.ts");
-          const s = useEditorStore.getState();
           return {
-            file: s.activeFile,
-            root: s.roots[s.activeFile!],
-            line: (window as any).ownedReveals.at(-1)?.line,
             project: useWorkspaceStore.getState().cwd,
             thread: useCodexStore.getState().currentThreadId,
             focused: document.activeElement?.getAttribute("contenteditable"),
           };
         });
         expect(target).toMatchObject({
-          file: `${cwd}/100%done:a.md`,
-          root: cwd,
-          line: 1,
           project: before,
           thread: "ux-0",
         });
         expect(target.focused).not.toBe("true");
-        await expect
-          .poll(() => reads)
-          .toContainEqual({ root: cwd, path: `${cwd}/100%done:a.md` });
         await expect(
           page.getByRole("status").filter({ hasText: "正在加载文件" }),
         ).toHaveCount(0);
-        await expect(page.locator(".ace_editor:visible")).toContainText(
-          "文件跳转验收正文",
-        );
         if (width === 390)
           expect(
             await page.evaluate(() =>

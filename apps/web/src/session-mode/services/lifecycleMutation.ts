@@ -30,10 +30,10 @@ type Saved = Pick<Receipt, "operationId" | "threadId" | "status"> & {
 const storageKey = "session-lifecycle-mutations-v1";
 const pending = new Map<
   string,
-  { fingerprint: string; promise: Promise<Receipt> }
+  { operationId: string; fingerprint: string; promise: Promise<Receipt> }
 >();
 export class LifecycleMutationUnknownError extends Error {
-  constructor(message: string) {
+  constructor(message: string, public readonly operationId: string) {
     super(`${message}；操作结果待核对，不会重复执行。`);
   }
 }
@@ -69,27 +69,28 @@ const journal = new OperationReceiptJournal<Saved>(
 );
 const read = () => journal.read(),
   save = (row: Saved) => journal.save(row);
-export async function hasPendingLifecycleMutation(
+export async function pendingLifecycleOperationId(
   kind: Kind,
   threadId: string,
-): Promise<boolean> {
+) {
   const scope = captureCodexOperationScope(),
     context = await readNativeOperationContext();
   if (!isCodexOperationScopeCurrent(scope))
     throw new Error("账号或运行服务已变化，请重新确认");
-  return read().some(
+  return read().reverse().find(
     (row) =>
       row.kind === kind &&
       row.threadId === threadId &&
       row.namespace === context.namespace &&
       row.status === "unknown",
-  );
+  )?.operationId;
 }
 /** Metadata-only outbox. Unknown requests may only read their original receipt. */
 export async function lifecycleMutation(
   kind: Kind,
   threadId: string,
   parameters: Record<string, unknown>,
+  reconcileOperationId?: string,
 ): Promise<Receipt> {
   const scope = captureCodexOperationScope(),
     context = await readNativeOperationContext();
@@ -97,30 +98,28 @@ export async function lifecycleMutation(
     throw new Error("账号或运行服务已变化，请重新确认");
   const key = JSON.stringify([context.namespace, kind, threadId]);
   const fingerprint = uuidV5(JSON.stringify(parameters), uuidV5.URL);
+  const reconciling = reconcileOperationId !== undefined;
   const inflight = pending.get(key);
   if (inflight) {
-    if (inflight.fingerprint !== fingerprint)
+    if (reconciling
+      ? inflight.operationId !== reconcileOperationId
+      : inflight.fingerprint !== fingerprint)
       throw new Error("原会话操作仍待核对；本次新修改尚未提交");
     return inflight.promise;
   }
+  const previous = read().reverse().find((row) =>
+    row.kind === kind &&
+    row.threadId === threadId &&
+    row.namespace === context.namespace &&
+    (reconciling ? row.operationId === reconcileOperationId : row.status === "unknown"),
+  );
+  if (reconciling && !previous)
+    throw new Error("当前会话中没有这条操作回执，请重新打开面板");
+  const intent: Saved = previous ?? {
+    namespace: context.namespace, kind, operationId: newSessionEditId(),
+    threadId, fingerprint, status: "unknown",
+  };
   const work = (async () => {
-    const previous = read()
-      .reverse()
-      .find(
-        (row) =>
-          row.kind === kind &&
-          row.threadId === threadId &&
-          row.namespace === context.namespace &&
-          row.status === "unknown",
-      );
-    const intent: Saved = previous ?? {
-      namespace: context.namespace,
-      kind,
-      operationId: newSessionEditId(),
-      threadId,
-      fingerprint,
-      status: "unknown",
-    };
     if (!previous) save(intent); // A failed storage write prevents the native mutation.
     let result: Receipt;
     const path = kind === "review" ? "/followups/review" : `/lifecycle/${kind}`;
@@ -155,28 +154,31 @@ export async function lifecycleMutation(
         throw new Error("会话操作回执身份不匹配");
     } catch (error) {
       const rejected = !previous && isExplicitRequestRejection(error);
-      save({ ...intent, status: rejected ? "rejected" : "unknown" });
+      if (rejected) save({ ...intent, status: "rejected" });
       if (rejected) throw error;
       throw new LifecycleMutationUnknownError(
         error instanceof Error ? error.message : "会话操作回执不可用",
+        intent.operationId,
       );
     }
-    save({ ...intent, status: result.status });
+    if (intent.status === "unknown" || result.status !== "unknown")
+      save({ ...intent, status: result.status });
     if (!isCodexOperationScopeCurrent(scope))
       throw new Error("账号或运行服务已变化，原会话回执已保留");
     if (result.status === "unknown")
       throw new LifecycleMutationUnknownError(
         result.error ?? "尚未收到操作回执",
+        intent.operationId,
       );
     if (!["accepted", "archived"].includes(result.status))
       throw new Error(result.error ?? "操作未接受，内容已保留");
-    if (previous && kind !== "review" && previous.fingerprint !== fingerprint)
+    if (previous && !reconciling && kind !== "review" && previous.fingerprint !== fingerprint)
       throw new Error(
         "原操作已核对；本次新修改尚未提交，请查看当前会话后重新执行",
       );
     return { ...result, reconciled: !!previous };
   })();
-  const admitted = { fingerprint, promise: work };
+  const admitted = { operationId: intent.operationId, fingerprint, promise: work };
   pending.set(key, admitted);
   try {
     return await work;

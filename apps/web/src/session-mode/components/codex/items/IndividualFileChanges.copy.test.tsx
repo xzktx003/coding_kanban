@@ -14,7 +14,8 @@ const notices = vi.hoisted(() => ({ danger: vi.fn() }));
 vi.mock("@session/features/native-notifications/service", () => ({
   nativeNotifications: notices,
 }));
-vi.mock("@session/features/DiffViewer", () => ({
+vi.mock(import("@session/features/DiffViewer"), async (importOriginal) => ({
+  ...(await importOriginal()),
   DiffViewer: () => <div>Diff body</div>,
 }));
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(
@@ -87,9 +88,7 @@ it("copies the untouched patch through the HTTP fallback and restores the draft 
   fireEvent.click(screen.getByRole("button", { name: "Copy" }));
   await waitFor(() =>
     expect(
-      screen
-        .getByRole("button", { name: "Copy" })
-        .getAttribute("title"),
+      screen.getByRole("button", { name: "Copy" }).getAttribute("title"),
     ).toBe("Copied!"),
   );
   expect(exec).toHaveBeenCalledExactlyOnceWith("copy");
@@ -153,9 +152,7 @@ it.each(["resolve", "reject"])(
       settle === "resolve" ? resolve() : reject(new Error("late")),
     );
     expect(
-      screen
-        .getByRole("button", { name: "Copy" })
-        .getAttribute("title"),
+      screen.getByRole("button", { name: "Copy" }).getAttribute("title"),
     ).toBe("Copy");
     expect(notices.danger).not.toHaveBeenCalled();
   },
@@ -196,8 +193,6 @@ it("does not publish a copy receipt into another thread showing the same file an
   view.rerender(content("first"));
   await act(async () => resolve());
   expect(
-    screen
-      .getByRole("button", { name: "Copy" })
-      .getAttribute("title"),
+    screen.getByRole("button", { name: "Copy" }).getAttribute("title"),
   ).toBe("Copy");
 });

@@ -28,7 +28,7 @@ it("does not label an unobserved reviewer as user approval, and recognizes a lat
   for (const row of await screen.findAllByRole("menuitemradio")) expect(row.getAttribute("aria-checked")).toBe("false");
   await act(async () => { hydrateThreadModel("permission-reviewer", { model: "native", approvalsReviewer: "auto_review" }); await flushThreadModelSettings("permission-reviewer"); });
   expect(trigger.getAttribute("aria-label")).toBe("执行权限：帮我批准");
-  fireEvent.click(screen.getByRole("button", { name: "更多权限" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "更多权限" }));
   expect(screen.getByRole("menuitemradio", { name: /帮我批准/ }).getAttribute("aria-checked")).toBe("true");
 });
 it("keeps a fully observed native user approval mode selected", async () => {

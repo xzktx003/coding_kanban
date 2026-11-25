@@ -30,6 +30,9 @@ export function scheduleComposerAutoFocus(
       return;
     const active = document.activeElement;
     if (root.contains(active)) return;
+    // A restored child inspector can focus its controls during layout, before
+    // the composer schedules its automatic refocus for the same tab change.
+    if (active?.closest(".session-subagent-panel")) return;
     // A later deliberate focus belongs to the user, not this old mount request.
     if (active !== initialActive && active !== document.body) return;
     if (!root.getClientRects().length) return;

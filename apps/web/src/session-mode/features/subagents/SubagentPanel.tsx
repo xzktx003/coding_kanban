@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowLeft, X } from "lucide-react";
 import { useCodexStore } from "@session/components/codex/stores";
 import { CodexThread } from "@session/components/codex/thread/CodexThread";
 import { ApprovalItem } from "@session/components/codex/items/ApprovalItem";
@@ -104,18 +104,26 @@ export function SubagentPanel() {
   const [verifiedSelection, setVerifiedSelection] = useState("");
   const [clock, setClock] = useState(Date.now());
   const backRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const closePanel = () => {
     closeSubagents();
-    const entry = root
-      ? document.querySelector<HTMLButtonElement>(
-          `.session-subagent-summary[data-subagent-root="${CSS.escape(root)}"]`,
+    const composer = root
+      ? document.querySelector(
+          `.session-native-composer[data-owner-thread="${CSS.escape(root)}"]`,
         )
       : null;
-    if (entry) entry.focus();
+    const toolbarEntry = composer?.querySelector<HTMLButtonElement>(
+      ".session-subagent-summary",
+    );
+    const entry = toolbarEntry?.getClientRects().length
+      ? toolbarEntry
+      : composer?.querySelector<HTMLButtonElement>("[data-composer-attachments]");
+    if (entry?.getClientRects().length) entry.focus({ preventScroll: true });
     else useCodexStore.getState().triggerInputFocus();
   };
   const closeButton = (
     <button
+      ref={closeRef}
       type="button"
       aria-label="关闭子智能体"
       title="关闭子智能体"
@@ -152,8 +160,8 @@ export function SubagentPanel() {
     const timer = setInterval(() => setClock(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  useEffect(() => {
-    if (selected) requestAnimationFrame(() => backRef.current?.focus());
+  useLayoutEffect(() => {
+    (backRef.current ?? closeRef.current)?.focus({ preventScroll: true });
   }, [root, selected]);
   useEffect(() => {
     if (!root || !selected) return;
@@ -298,9 +306,10 @@ export function SubagentPanel() {
               type="button"
               ref={backRef}
               aria-label="返回子代理列表"
+              title="返回子代理列表"
               onClick={returnList}
             >
-              返回子代理列表
+              <ArrowLeft size={16} aria-hidden="true" />
             </button>
             <Avatar
               id={selected}

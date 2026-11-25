@@ -146,6 +146,11 @@ export const zh = {
     noResults: "未找到匹配的技能",
   },
   thread: {
+    transcript: {
+      region: "对话",
+      latest: "回到最新",
+      latestWithNewMessages: "有新消息，回到最新",
+    },
     accountUsage: {
       configNotices: "配置提示",
       file: "文件",
@@ -299,6 +304,7 @@ export const zh = {
       webLeading: "已搜索网页",
       webFollowing: "已搜索网页",
       thinking: "正在思考",
+      waitingForAnswer: "正在等待你的回答",
       editing: "正在编辑文件",
       searchingQuery: "正在网络上搜索 {{query}}",
       activity: "活动",
@@ -312,7 +318,7 @@ export const zh = {
       nativeSearchingFiles: "正在搜索文件",
       nativeListingFolder: "正在列出 {{folder}} 文件夹中的文件",
       nativeListingFiles: "正在列出文件",
-      nativeRunningCommand: "正在运行命令 {{command}}",
+      nativeRunningCommand: "正在运行 {{command}}",
       runningCommand: "正在运行命令 {{command}}",
       read: "<verb>已读取</verb> <path/>",
       listedPath: "<verb>已列出</verb> <path/> 中的文件",
@@ -460,6 +466,8 @@ export const zh = {
       openSide: "在侧边面板中打开计划",
     },
     fileChanges: {
+      detailIdentity: "未能核实该文件属于这次改动",
+      diffTooLarge: "Diff 超出预览大小，可复制完整补丁。",
       viewFile: "查看文件 {{filename}}",
       editedFilesUnknown: "已编辑文件",
       editedSingle: "已编辑 {{filename}}",

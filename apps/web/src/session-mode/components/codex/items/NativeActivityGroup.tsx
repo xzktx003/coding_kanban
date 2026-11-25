@@ -1,5 +1,6 @@
 import { useCallback, useContext, useId } from "react";
 import { useTranslation } from "react-i18next";
+import { MessageCircle } from "lucide-react";
 import type {
   ActivityGroup,
   ActivityEntry,
@@ -20,8 +21,8 @@ import {
   NativeCommandTerminal,
   NativeCommandChevron,
 } from "../presentation/NativeCommandIcons";
-import { NativeCadencedShimmer } from "../presentation/NativeCadencedShimmer";
-import { useNativeDeferredHeader } from "../presentation/useNativeDeferredHeader";
+import { NativeActivityCaption } from "../presentation/NativeActivityCaption";
+import type { ToolActivityMotion } from "../presentation/NativeToolActivityGlyph";
 import { CommandActionItem } from "./CommandActionItem";
 import { EventItem } from "./EventItem";
 import { webSearchDetail } from "./NativeActivityItem";
@@ -40,7 +41,7 @@ import {
   hasNativeDynamicToolIcon,
 } from "../presentation/NativeDynamicToolIcon";
 
-function ActivityIcon({ entry }: { entry?: ActivityEntry }) {
+function activityIcon(entry?: ActivityEntry) {
   if (!entry) return null;
   if (entry.kind === "review")
     return <NativeToolIcon name="review" className="codex-activity-icon" />;
@@ -83,6 +84,19 @@ function ActivityIcon({ entry }: { entry?: ActivityEntry }) {
                   : null;
   return Icon ? <Icon className="codex-activity-icon" /> : null;
 }
+
+function activityMotion(entry?: ActivityEntry): ToolActivityMotion | undefined {
+  if (entry?.kind !== "command") return;
+  switch (entry.action.type) {
+    case "unknown":
+      return "command";
+    case "search":
+    case "listFiles":
+      return "search";
+    case "read":
+      return "read";
+  }
+}
 export function ActivityEntryView({ entry }: { entry: ActivityEntry }) {
   const parent = useContext(RowStateContext);
   const key = `native-entry:${entry.key}`;
@@ -101,7 +115,15 @@ export function ActivityEntryView({ entry }: { entry: ActivityEntry }) {
     </RowStateContext.Provider>
   );
 }
-export function NativeActivityGroup({ group }: { group: ActivityGroup }) {
+export function NativeActivityGroup({
+  group,
+  blocked,
+  paused = false,
+}: {
+  group: ActivityGroup;
+  blocked?: "approval" | "answer";
+  paused?: boolean;
+}) {
   const { t, i18n } = useTranslation("thread");
   const id = useId();
   const identity = group.entries[0]?.key ?? "";
@@ -200,20 +222,8 @@ export function NativeActivityGroup({ group }: { group: ActivityGroup }) {
                         entry.item.type === "dynamicToolCall"
                       : false,
         ));
-  const header = useNativeDeferredHeader(
-    active ? `active:${active.key}` : group.state.kind,
-    <>
-      <ActivityIcon entry={iconEntry} />
-      <span className="codex-command-summary-label">
-        {group.state.kind === "summary" ? (
-          label
-        ) : (
-          <NativeCadencedShimmer>{label}</NativeCadencedShimmer>
-        )}
-      </span>
-    </>,
-    group.state.kind === "summary",
-  );
+  const waitingForAnswer =
+    group.state.kind !== "summary" && blocked === "answer";
   return (
     <div
       className="codex-activity-group codex-native-activity-group"
@@ -222,21 +232,43 @@ export function NativeActivityGroup({ group }: { group: ActivityGroup }) {
       data-turn-id={group.turnId}
     >
       <div className="codex-native-activity-header">
-        {group.canExpand && (
-          <button
-            type="button"
-            className="codex-native-activity-disclosure"
-            aria-labelledby={id}
-            aria-expanded={expanded}
-            onClick={() => {
-              cache?.delete(scrollKey);
-              setExpanded((value) => !value);
-            }}
-          />
-        )}
-        <span className="codex-command-summary-content" id={id}>
-          {header}
-        </span>
+        <NativeActivityCaption
+          key={identity}
+          id={id}
+          paused={paused || blocked === "approval"}
+          disclosure={
+            group.canExpand
+              ? {
+                  fallbackLabel: t("activityGroup.activity"),
+                  expanded,
+                  onToggle: () => {
+                    cache?.delete(scrollKey);
+                    setExpanded((value) => !value);
+                  },
+                }
+              : undefined
+          }
+          caption={
+            waitingForAnswer
+              ? {
+                  kind: "answer",
+                  label: t("activityGroup.waitingForAnswer"),
+                  icon: (
+                    <MessageCircle
+                      aria-hidden="true"
+                      className="codex-activity-icon"
+                    />
+                  ),
+                }
+              : {
+                  kind: group.state.kind,
+                  label,
+                  icon: activityIcon(iconEntry),
+                  motion: activityMotion(active),
+                  itemKey: active?.key,
+                }
+          }
+        />
         {group.canExpand && (
           <NativeCommandChevron
             className="codex-command-chevron"

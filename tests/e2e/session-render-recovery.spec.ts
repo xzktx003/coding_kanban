@@ -3,6 +3,81 @@ import { installSessionUxFixture } from "./session-ux-fixture";
 import { liveStream } from "./helpers/session-render-recovery-stream";
 
 for (const width of [375, 1440]) {
+  test(`automatic history retries keep the failed view and draft in place (${width}px)`, async ({
+    page,
+    baseURL,
+  }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    const fixture = await installSessionUxFixture(page, 1);
+    const thread = fixture.threads[0];
+    const cards = [{ kind: "codex", id: thread.id, cwd: thread.cwd }];
+    await page.route("**/api/session/tabs", (route) =>
+      route.fulfill({ json: { cards, initialized: true, revision: 1, sequence: 0 } }),
+    );
+    const stream = await liveStream(page, baseURL!);
+    let holdRetry = false;
+    let recovered = false;
+    let heldReads = 0;
+    let releaseRetry!: () => void;
+    const retryRelease = new Promise<void>((resolve) => {
+      releaseRetry = resolve;
+    });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.route("**/api/session/api/codex/thread/turns/list?*", async (route) => {
+      if (holdRetry) {
+        heldReads++;
+        await retryRelease;
+      }
+      await route.fulfill(recovered ? {
+        json: {
+          data: [{
+            id: "recovered-turn",
+            status: "completed",
+            startedAt: 1,
+            durationMs: 100,
+            items: [{ id: "answer", type: "agentMessage", text: "自动重试取回的回复" }],
+          }],
+          nextCursor: null,
+        },
+      } : { status: 502, json: { error: "CHAT_HISTORY_PROTOCOL_ERROR" } });
+    });
+    try {
+      const link = new URLSearchParams({
+        mode: "session",
+        agent: "codex",
+        cwd: thread.cwd,
+        thread: thread.id,
+      });
+      await page.goto(`/?${link}`);
+      const editor = page.locator(".session-agent-view [contenteditable=true]");
+      const notice = page.getByRole("alert").filter({ hasText: "无法加载消息" });
+      await expect(notice).toBeVisible();
+      await expect.poll(stream.opens).toBeGreaterThan(0);
+      await editor.fill("等待历史恢复的草稿");
+      const documentStartedAt = await page.evaluate(() => performance.timeOrigin);
+      holdRetry = true;
+      await expect.poll(() => heldReads, { timeout: 12_000 }).toBeGreaterThan(0);
+      await expect.soft(notice).toBeVisible({ timeout: 2_000 });
+      await expect(editor).toHaveText("等待历史恢复的草稿");
+
+      recovered = true;
+      releaseRetry();
+      await expect(page.getByText("自动重试取回的回复", { exact: true })).toBeVisible();
+      await expect(notice).toHaveCount(0);
+      await expect(editor).toHaveText("等待历史恢复的草稿");
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStartedAt);
+      expect(errors).toEqual([]);
+      expect(fixture.calls.filter(({ path }) =>
+        /\/turn\/(?:start|interrupt)|\/thread\/resume|followups\/submit/.test(path),
+      )).toEqual([]);
+    } finally {
+      releaseRetry();
+      await page.close();
+      await stream.close();
+    }
+  });
+
   test(`partial native SSE cannot hide a failed history read (${width}px)`, async ({ page, baseURL }, info) => {
     test.setTimeout(90000);
     await page.setViewportSize({ width, height: 1000 });
@@ -39,12 +114,22 @@ for (const width of [375, 1440]) {
       await expect(page.getByText(/等待子任务/)).toHaveCount(0);
       await page.screenshot({ path: info.outputPath("history-failed.png"), fullPage: true });
       const notice = page.locator(".session-native-composer-status");
-      const summary = page.locator(".session-composer-toolbar .session-subagent-summary");
       await expect(notice).toBeVisible();
+      const compact = width === 375;
+      if (compact)
+        await page.getByRole("button", { name: "附加文件", exact: true }).click();
+      const summary = page.getByRole("button", { name: /^子智能体 · / });
       await expect(summary).toBeVisible();
-      {
-        const a = await notice.boundingBox(), b = await summary.boundingBox();
-        expect(a && b && a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y).toBe(false);
+      if (compact) await page.keyboard.press("Escape");
+      else {
+        const statusBox = (await notice.boundingBox())!;
+        const summaryBox = (await summary.boundingBox())!;
+        expect(
+          statusBox.x < summaryBox.x + summaryBox.width &&
+          statusBox.x + statusBox.width > summaryBox.x &&
+          statusBox.y < summaryBox.y + summaryBox.height &&
+          statusBox.y + statusBox.height > summaryBox.y,
+        ).toBe(false);
       }
       failed = false;
       const documentStartedAt = await page.evaluate(() => performance.timeOrigin);

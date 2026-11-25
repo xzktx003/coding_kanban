@@ -17,11 +17,14 @@ import {
 import { CodexAccessNotice } from "./CodexAccessNotice";
 import { CodexHistoryNotice } from "./CodexHistoryNotice";
 import { useSessionReadReceipt } from "@session/hooks/useSessionReadReceipt";
+import { usePaginationButtonFocus } from "@session/hooks/usePaginationButtonFocus";
 import { useTranslation } from "react-i18next";
 import { codexService } from "@session/services/codexService";
 import {
+  Component,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -43,7 +46,10 @@ import { ElicitationItem } from "../items/ElicitationItem";
 import { PermissionsItem } from "../items/PermissionsItem";
 import { RequestUserInputItem } from "../items/RequestUserInputItem";
 import { ScrollToBottomButton } from "../widget/ScrollToBottomButton";
-import { WorkingIndicator } from "../widget/WorkingIndicator";
+import {
+  WorkingIndicator,
+  type StandaloneTurnStatus,
+} from "../widget/WorkingIndicator";
 import type { TurnRetryNotice } from "../stores/types";
 import { RowStateContext } from "./rowState";
 import { buildThreadRows } from "./threadRows";
@@ -55,6 +61,12 @@ import {
 import { codexRuntimeState } from "@session/utils/codexRuntimeState";
 import { useShallow } from "zustand/react/shallow";
 import { CodexDeliveryEchoes } from "./CodexDeliveryEchoes";
+import { TranscriptDetailVisibility } from "../hooks/transcriptDetailVisibility";
+import { CodexSteeringEchoes, projectSteeringEchoes } from "./CodexSteeringEchoes";
+import {
+  settleSteeringEcho,
+  useCodexSteeringStore,
+} from "@session/stores/useCodexSteeringStore";
 import {
   getReadingPosition,
   saveReadingPosition,
@@ -105,8 +117,12 @@ import {
   shouldAdjustTranscriptRow,
 } from "./measureTranscriptRow";
 import { isTranscriptScrollKey } from "./transcriptScrollKeys";
+import { nestedScrollerOwnsInput } from "./transcriptNestedScroll";
 import { prepareThreadSearchMatch } from "./prepareThreadSearchMatch";
-import { captureTranscriptReadingPosition } from "./transcriptReadingPosition";
+import {
+  captureTranscriptReadingPosition,
+  followingWouldHideFocus,
+} from "./transcriptReadingPosition";
 import {
   GoalCompletionScope,
   GoalCompletionFallback,
@@ -121,10 +137,12 @@ import { projectModelChangeSlots } from "@session/features/model-change/modelCha
 import { ModelChangeAnnouncements } from "@session/features/model-change/ModelChangeAnnouncements";
 import {
   findTranscriptMatchRange,
+  revealTranscriptMatch,
   setTranscriptSearchHighlight,
 } from "./threadSearchHighlight";
 import { TranscriptRowBoundary } from "./TranscriptRowBoundary";
 import { transcriptRowForVirtualItem } from "./transcriptVirtualRow";
+import { useCodexTurnBlock, type CodexTurnBlock } from "./useCodexTurnBlock";
 
 const EMPTY_EVENTS: ServerNotification[] = [];
 // Only a starting estimate; every mounted row still measures its real height.
@@ -144,6 +162,43 @@ const stopPositionCleanup = onCodexTranscriptReleased((id) =>
   positions.delete(id),
 );
 if (import.meta.hot) import.meta.hot.dispose(stopPositionCleanup);
+
+function revealLatestInCardList(latest: HTMLElement | null) {
+  const cardList = latest?.closest(".session-card-list");
+  if (!latest || !cardList) return;
+  // Keep the actual messages visible without making room for trailing padding.
+  const hiddenHeight =
+    latest.getBoundingClientRect().bottom -
+    cardList.getBoundingClientRect().bottom;
+  if (hiddenHeight > 0) cardList.scrollTop += Math.ceil(hiddenHeight);
+}
+
+type HistoryPrependProps = {
+  rows: readonly TranscriptWorkRow[];
+  capture: () => ReadingPosition | null;
+  hold: (position: ReadingPosition) => void;
+};
+
+// Read the old DOM at the prepend commit. The reader may have moved while the
+// page was in flight, and the new virtual rows no longer describe that view.
+class HistoryPrependSnapshot extends Component<HistoryPrependProps, object, ReadingPosition | null> {
+  getSnapshotBeforeUpdate(previous: HistoryPrependProps) {
+    const first = previous.rows[0]?.key;
+    const { rows, capture } = this.props;
+    return first && rows[0]?.key !== first && rows.some((row) => row.key === first)
+      ? capture()
+      : null;
+  }
+
+  componentDidUpdate(_previous: HistoryPrependProps, _state: object, position: ReadingPosition | null) {
+    if (position) this.props.hold(position);
+  }
+
+  render() {
+    return null;
+  }
+}
+
 const ThreadMessage = memo(
   function ThreadMessage({
     row,
@@ -154,6 +209,8 @@ const ThreadMessage = memo(
     onToggleWork,
     retryNotice,
     hasLiveMessage = false,
+    activityBlock,
+    pauseActivity = false,
   }: {
     row: TranscriptWorkRow;
     nativeEditUser?: boolean;
@@ -165,6 +222,8 @@ const ThreadMessage = memo(
     onToggleWork?: (key: string) => void;
     retryNotice?: TurnRetryNotice;
     hasLiveMessage?: boolean;
+    activityBlock?: CodexTurnBlock;
+    pauseActivity?: boolean;
   }) {
     const resolvedHookRuns = getHookRuns?.(row) ?? hookRuns;
     if (row.work)
@@ -173,10 +232,18 @@ const ThreadMessage = memo(
           work={row.work}
           retryNotice={retryNotice}
           hasLiveMessage={hasLiveMessage}
+          blocked={!!activityBlock}
           onToggle={() => onToggleWork?.(row.key)}
         />
       );
-    if (row.activity) return <NativeActivityGroup group={row.activity} />;
+    if (row.activity)
+      return (
+        <NativeActivityGroup
+          group={row.activity}
+          blocked={activityBlock}
+          paused={pauseActivity}
+        />
+      );
     if (row.activityEntry)
       return <ActivityEntryView entry={row.activityEntry} />;
     const item = row.item;
@@ -200,7 +267,9 @@ const ThreadMessage = memo(
     if (
       before.onToggleWork !== after.onToggleWork ||
       before.retryNotice !== after.retryNotice ||
-      before.hasLiveMessage !== after.hasLiveMessage
+      before.hasLiveMessage !== after.hasLiveMessage ||
+      before.activityBlock !== after.activityBlock ||
+      before.pauseActivity !== after.pauseActivity
     )
       return false;
     if (before.row.work || after.row.work)
@@ -298,6 +367,36 @@ const CodexTranscript = memo(function CodexTranscript({
   const runtime = useCodexStore(
     useShallow((state) => codexRuntimeState(state, activeThreadId)),
   );
+  const liveTurnId = runtime.turnId;
+  const activityBlock = useCodexTurnBlock(activeThreadId, liveTurnId);
+  const streamingTurnId = streamingMessage?.length
+    ? streamingMessage.turnId
+    : undefined;
+  const streamItemId = streamingTurnId ? streamingMessage?.itemId : undefined;
+  const liveOutput = liveTurnId !== null && liveTurnId === streamingTurnId;
+  const reply = useMemo(() => {
+    if (!liveTurnId) return { streaming: false, completed: false };
+    let completed = false;
+    let streaming = false;
+    for (const event of events) {
+      if (event.method !== "item/started" && event.method !== "item/completed")
+        continue;
+      const { threadId, turnId, item } = event.params;
+      if (
+        threadId !== activeThreadId ||
+        turnId !== liveTurnId ||
+        item.type !== "agentMessage" ||
+        item.phase !== "final_answer"
+      )
+        continue;
+      if (event.method === "item/completed" && item.text.trim()) completed = true;
+      if (liveOutput && item.id === streamItemId) streaming = true;
+    }
+    return { streaming, completed };
+  }, [activeThreadId, liveOutput, liveTurnId, events, streamItemId]);
+  const answerStreamingTurnId = reply.streaming
+    ? (liveTurnId ?? undefined)
+    : undefined;
   const rowHooks = useCallback(
     (row: TranscriptWorkRow) => {
       if (row.work) return;
@@ -321,6 +420,7 @@ const CodexTranscript = memo(function CodexTranscript({
         threadId: activeThreadId,
         running: runtime.running,
         turnId: runtime.turnId,
+        answerStreamingTurnId,
         terminal:
           turnTiming && turnTiming.status !== "inProgress"
             ? { turnId: turnTiming.turnId, status: turnTiming.status }
@@ -331,6 +431,7 @@ const CodexTranscript = memo(function CodexTranscript({
       activeThreadId,
       runtime.running,
       runtime.turnId,
+      answerStreamingTurnId,
       turnTiming?.turnId,
       turnTiming?.status,
     ],
@@ -355,11 +456,13 @@ const CodexTranscript = memo(function CodexTranscript({
       state.threads.find((thread) => thread.id === activeThreadId)?.name,
   );
   const [navigation, setNavigation] = useState<WorkflowAnchor | null>(null);
+  const pendingSearchReveal = useRef<WorkflowAnchor | null>(null);
   const searchPanel = useThreadWorkflowActions(
     (state) => state.panels[activeThreadId],
   );
   const linkedTurn = useThreadLinkStore((state) => state.target);
   const interactionVisible = useAgentInteractionVisible();
+  const transcriptVisible = useContext(TranscriptDetailVisibility);
   // Subscribe to one primitive native identity, never the snapshot's turns/items.
   const snapshotLastTurnId = useCodexStore(
     (state) =>
@@ -389,7 +492,17 @@ const CodexTranscript = memo(function CodexTranscript({
         !ownerRoot.getClientRects().length
       )
         return;
+      const targetShell =
+        event.target instanceof Element
+          ? event.target.closest("[data-codex-transcript-shell]")
+          : null;
       if (
+        targetShell &&
+        targetShell !== ownerRoot.closest("[data-codex-transcript-shell]")
+      )
+        return;
+      if (
+        !targetShell &&
         !(event.target instanceof Node && ownerRoot.contains(event.target)) &&
         useCodexStore.getState().currentThreadId !== activeThreadId
       )
@@ -485,6 +598,44 @@ const CodexTranscript = memo(function CodexTranscript({
     streamingMessage?.turnId,
     streamingMessage?.itemId,
   ]);
+  const standaloneStatus = useMemo((): StandaloneTurnStatus | null => {
+    if (!liveTurnId) return null;
+    let otherProgress = false;
+    for (const row of rows) {
+      if (
+        row.activity?.threadId === activeThreadId &&
+        row.activity.turnId === liveTurnId &&
+        row.activity.state.kind !== "summary"
+      )
+        return null;
+      if (
+        row.activityEntry?.threadId === activeThreadId &&
+        row.activityEntry.turnId === liveTurnId &&
+        row.activityEntry.pending
+      )
+        otherProgress = true;
+      if (
+        row.work ||
+        row.item.kind !== "event" ||
+        row.item.event.method !== "item/started"
+      )
+        continue;
+      const { threadId, turnId, item } = row.item.event.params;
+      if (
+        threadId === activeThreadId &&
+        turnId === liveTurnId &&
+        item.type === "reasoning"
+      )
+        otherProgress = true;
+    }
+    if (activityBlock === "answer") return "answer";
+    return activityBlock || reply.completed || liveOutput || otherProgress
+      ? null
+      : "thinking";
+  }, [activityBlock, activeThreadId, liveOutput, liveTurnId, reply.completed, rows]);
+  const hasWorkHeader = rows.some(
+    (row) => row.work && row.work.turnId === (liveTurnId ?? turnTiming?.turnId),
+  );
   latestWorkflow.current = {
     threadId: activeThreadId,
     messages: workflow.messages,
@@ -504,6 +655,21 @@ const CodexTranscript = memo(function CodexTranscript({
     () => projectModelChangeSlots(activeThreadId, rows, modelChanges),
     [activeThreadId, rows, modelChanges],
   );
+  const steeringEchoes = useCodexSteeringStore(
+    useShallow((s) => inspection ? [] : s.echoes.filter((echo) => echo.threadId === activeThreadId)),
+  );
+  const steeringSlots = useMemo(
+    () => projectSteeringEchoes(
+      activeThreadId, rows, events, steeringEchoes, turnTiming?.turnId,
+      streamingMessage && { turnId: streamingMessage.turnId, itemId: streamingMessage.itemId },
+    ),
+    [activeThreadId, rows, events, steeringEchoes, turnTiming?.turnId,
+      streamingMessage?.turnId, streamingMessage?.itemId],
+  );
+  useEffect(() => {
+    for (const echo of steeringSlots.acknowledged)
+      settleSteeringEcho(echo, "discard");
+  }, [steeringSlots.acknowledged]);
   const completionSlot = useMemo(
     () =>
       goalCompletionFallbackSlot(
@@ -523,11 +689,19 @@ const CodexTranscript = memo(function CodexTranscript({
   const restoringAnchor = useRef(!pinned.current && !!reading.current?.anchor);
   const pendingEarlierAnchor = useRef<string | undefined>(undefined);
   const [isAtBottom, setAtBottom] = useState(pinned.current);
+  const [latestClippedByList, setLatestClippedByList] = useState(false);
   const [readerBufferEnabled, setReaderBufferEnabled] = useState(
     !pinned.current,
   );
   const readerBufferEnabledRef = useRef(!pinned.current);
   const [hasNewMessages, setHasNewMessages] = useState(false);
+  const viewport = useCallback(
+    () =>
+      rootRef.current?.querySelector<HTMLDivElement>(
+        '[data-slot="scroll-area-viewport"]',
+      ) ?? null,
+    [],
+  );
   const newest = useRef<string | undefined>(undefined);
   const lastGoalAnnouncementKey = goalAnnouncements.at(-1)?.key;
   useEffect(() => {
@@ -542,17 +716,90 @@ const CodexTranscript = memo(function CodexTranscript({
     const signature = lastGoalAnnouncementKey
       ? `${nativeSignature ?? ""}:${lastGoalAnnouncementKey}`
       : nativeSignature;
-    if (newest.current && signature !== newest.current && !pinned.current)
-      setHasNewMessages(true);
+    if (newest.current && signature !== newest.current) {
+      if (!pinned.current) setHasNewMessages(true);
+      else if (!userScrolling.current) {
+        const element = viewport();
+        // This output can commit before the resize-driven follow check.
+        if (element && followingWouldHideFocus(element)) setHasNewMessages(true);
+      }
+    }
     newest.current = signature;
-  }, [rows, streamingMessage, lastGoalAnnouncementKey]);
-  const viewport = useCallback(
-    () =>
-      rootRef.current?.querySelector<HTMLDivElement>(
-        '[data-slot="scroll-area-viewport"]',
-      ) ?? null,
-    [],
+  }, [rows, streamingMessage, lastGoalAnnouncementKey, viewport]);
+  const focusTranscript = useCallback(
+    () => viewport()?.focus({ preventScroll: true }),
+    [viewport],
   );
+  const earlierPager = usePaginationButtonFocus(
+    earlierAvailable,
+    focusTranscript,
+  );
+
+  useLayoutEffect(() => {
+    const button = earlierPager.ref.current;
+    if (!interactionVisible || !earlierPager.mounted || !button) return;
+    // Focusing an earlier-history button above the mounted rows fights the
+    // viewport's follow-to-latest scroll. Observe its actual clipped area.
+    const visibleThreshold = 0.01;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry) return;
+        button.tabIndex = entry.intersectionRatio >= visibleThreshold ? 0 : -1;
+        if (
+          !entry.isIntersecting &&
+          button.ownerDocument.activeElement === button
+        )
+          focusTranscript();
+      },
+      { threshold: visibleThreshold },
+    );
+    observer.observe(button);
+    return () => {
+      observer.disconnect();
+      button.tabIndex = -1;
+    };
+  }, [
+    earlierPager.mounted,
+    earlierPager.ref,
+    focusTranscript,
+    interactionVisible,
+  ]);
+
+  useLayoutEffect(() => {
+    const element = viewport();
+    const cardList = element?.closest(".session-card-list");
+    const latest = latestRef.current;
+    if (!isAtBottom || !interactionVisible || !element || !cardList || !latest) {
+      setLatestClippedByList(false);
+      return;
+    }
+
+    // A conversation can be following its latest output inside a clipped card.
+    // Keep the button's visibility separate from the reading anchor.
+    const update = () => {
+      const list = cardList.getBoundingClientRect();
+      const pane = element.getBoundingClientRect();
+      setLatestClippedByList(
+        pane.top < list.bottom &&
+          pane.bottom > list.top &&
+          Math.min(pane.bottom, latest.getBoundingClientRect().bottom) >
+            list.bottom + 1,
+      );
+    };
+    update();
+    const observer = new IntersectionObserver(update, {
+      root: cardList,
+      threshold: [0, 1],
+    });
+    observer.observe(element);
+    observer.observe(latest);
+    // A larger scroll can skip both intersections in the same frame.
+    cardList.addEventListener("scroll", update, { passive: true });
+    return () => {
+      observer.disconnect();
+      cardList.removeEventListener("scroll", update);
+    };
+  }, [interactionVisible, isAtBottom, viewport]);
   const getItemKey = useCallback(
     (index: number) =>
       rows[index]?.key ?? `missing-transcript-row:${activeThreadId}:${index}`,
@@ -575,7 +822,7 @@ const CodexTranscript = memo(function CodexTranscript({
   // their actual origin so the range includes every physically visible row.
   useLayoutEffect(updateRowScrollMargin, [
     updateRowScrollMargin,
-    earlierAvailable,
+    earlierPager.mounted,
     earlierLoading,
     earlierError,
     goalSlots.before,
@@ -699,49 +946,80 @@ const CodexTranscript = memo(function CodexTranscript({
       )
     );
   };
-  // At the very top the saved anchor can already be virtualized away, and the
-  // restore effect can then neither find its row nor measure it, so a prepended
-  // page silently takes over the viewport. Re-anchor to a mounted row first.
-  const anchorBeforeEarlierLoad = useCallback(() => {
+  const captureEarlierReadingPosition = useCallback(() => {
     const element = viewport();
-    if (!element || pinned.current) return;
+    if (!element || pinned.current) return null;
     const fresh = captureTranscriptReadingPosition(
       element,
       false,
       reading.current,
     );
-    if (!fresh?.anchor) return;
-    reading.current = fresh;
-    saveReadingPosition(`codex:${activeThreadId}`, fresh);
+    return fresh?.anchor ? fresh : null;
+  }, [viewport]);
+  const holdEarlierReadingPosition = useCallback((position: ReadingPosition) => {
+    if (!position.anchor || pinned.current) return;
+    reading.current = position;
     // A wheel gesture is still "scrolling" when the page arrives, which would
     // otherwise make the restore effect decline to hold this anchor.
-    pendingEarlierAnchor.current = fresh.anchor;
-  }, [viewport, activeThreadId]);
-  const jumpToBottom = useCallback(() => {
-    // Automatic follow-bottom frames also call here; only ending an actual
-    // reading-away interval may release recovered pages. Let the existing
-    // governor reclaim later, outside scroll/ResizeObserver callbacks.
-    if (!pinned.current || readingAway.current)
-      clearMemoryHistoryWindow(activeThreadId);
-    pinned.current = true;
-    readingAway.current = false;
-    restoringAnchor.current = false;
-    pendingEarlierAnchor.current = undefined;
-    userScrolling.current = false;
-    setAtBottom(true);
-    readerBufferEnabledRef.current = false;
-    setReaderBufferEnabled(false);
-    setHasNewMessages(false);
-    const element = viewport();
-    // WebKit binds scrollTop to a signed integer: huge sentinel values can wrap
-    // negative and land at the top. Always use the actual, bounded scroll range.
-    if (element)
-      element.scrollTop = Math.max(
-        0,
-        element.scrollHeight - element.clientHeight,
-      );
-  }, [viewport, activeThreadId]);
+    pendingEarlierAnchor.current = position.anchor;
+  }, []);
+  // Capture the current row before the loading control itself changes height.
+  const anchorBeforeEarlierLoad = useCallback(() => {
+    const position = captureEarlierReadingPosition();
+    if (!position) return;
+    holdEarlierReadingPosition(position);
+    saveReadingPosition(`codex:${activeThreadId}`, position);
+  }, [activeThreadId, captureEarlierReadingPosition, holdEarlierReadingPosition]);
+  const jumpToBottom = useCallback(
+    (source: "explicit" | "automatic" = "explicit") => {
+      const element = viewport();
+      // WebKit binds scrollTop to a signed integer: huge sentinel values can
+      // wrap negative. Use the actual, bounded scroll range.
+      const bottom = element
+        ? Math.max(0, element.scrollHeight - element.clientHeight)
+        : 0;
+      if (
+        source === "automatic" &&
+        element &&
+        !userScrolling.current &&
+        followingWouldHideFocus(element, bottom)
+      ) {
+        // Following the new output would remove the user's current operation
+        // from the virtualized rows. Keep this view as a reading position.
+        pinned.current = false;
+        readingAway.current = true;
+        setAtBottom(false);
+        const position = captureTranscriptReadingPosition(
+          element,
+          false,
+          reading.current,
+        );
+        if (position) {
+          reading.current = position;
+          saveReadingPosition(`codex:${activeThreadId}`, position);
+        }
+        return;
+      }
 
+      // Only ending an actual reading-away interval releases recovered pages.
+      if (!pinned.current || readingAway.current)
+        clearMemoryHistoryWindow(activeThreadId);
+      pinned.current = true;
+      readingAway.current = false;
+      restoringAnchor.current = false;
+      pendingEarlierAnchor.current = undefined;
+      pendingSearchReveal.current = null;
+      userScrolling.current = false;
+      setAtBottom(true);
+      readerBufferEnabledRef.current = false;
+      setReaderBufferEnabled(false);
+      setHasNewMessages(false);
+      if (element) element.scrollTop = bottom;
+    },
+    [viewport, activeThreadId],
+  );
+
+  const pendingSteeringCardReveal = useRef(false);
   useEffect(() => {
     const locate = (event: Event) => {
       const target = (event as CustomEvent<{ kind: string; id: string }>)
@@ -751,19 +1029,26 @@ const CodexTranscript = memo(function CodexTranscript({
     };
     window.addEventListener("session-locate-request", locate);
     const submitted = (event: Event) => {
+      // The side chat owns its own submission even while the main thread
+      // remains selected in the workbench.
+      const target = (event as CustomEvent<{ threadId: string; steering?: boolean }>).detail;
       if (
-        (event as CustomEvent<{ threadId: string }>).detail?.threadId ===
-          activeThreadId &&
-        useCodexStore.getState().currentThreadId === activeThreadId
-      )
+        !inspection &&
+        transcriptVisible &&
+        isAgentInteractionVisible() &&
+        target?.threadId === activeThreadId
+      ) {
+        pendingSteeringCardReveal.current =
+          !!target.steering && !!latestRef.current?.closest(".session-card-list");
         jumpToBottom();
+      }
     };
     window.addEventListener("session-message-submitted", submitted);
     return () => {
       window.removeEventListener("session-locate-request", locate);
       window.removeEventListener("session-message-submitted", submitted);
     };
-  }, [activeThreadId, jumpToBottom]);
+  }, [activeThreadId, inspection, jumpToBottom, transcriptVisible]);
 
   const totalSize = virtualizer.getTotalSize();
   const toggleWork = useCallback(
@@ -833,14 +1118,17 @@ const CodexTranscript = memo(function CodexTranscript({
         index < 0 &&
         current.rows.find((row) => row.work?.processKeys.has(anchor.rowId));
       if (index < 0 && !foldedWork) return;
+      const target = { ...anchor };
+      pendingSearchReveal.current = target.query ? target : null;
       pinned.current = false;
       readingAway.current = true;
       userScrolling.current = false;
       restoringAnchor.current = true;
       setAtBottom(false);
+      const element = viewport();
       const offset =
         index < 0
-          ? (viewport()?.scrollTop ?? 0)
+          ? (element?.scrollTop ?? 0)
           : (virtualizer.measurementsCache[index]?.start ??
             index * TRANSCRIPT_ESTIMATED_ROW_HEIGHT);
       reading.current = {
@@ -856,11 +1144,15 @@ const CodexTranscript = memo(function CodexTranscript({
         // and `turnWork` never folds a `userMessage`, so this branch is reached
         // by search matches inside a collapsed work group, which have no bubble.
         setOpenedWork((current) => new Set([...current, foldedWork.key]));
-        setNavigation({ ...anchor });
+        setNavigation(target);
         return;
       }
-      virtualizer.scrollToIndex(index, { align: "start" });
-      setNavigation({ ...anchor });
+      // For search the row is only the first scroll target. Index retries
+      // would pull the viewport back after revealing the text inside the row.
+      if (target.query) {
+        if (element) element.scrollTop = offset;
+      } else virtualizer.scrollToIndex(index, { align: "start" });
+      setNavigation(target);
       flashNavigatedRow(anchor.rowId);
     },
     [
@@ -982,24 +1274,46 @@ const CodexTranscript = memo(function CodexTranscript({
       !interactionVisible ||
       searchPanel !== "search" ||
       !navigation?.query
-    )
+    ) {
+      pendingSearchReveal.current = null;
       return;
+    }
+    const query = navigation.query;
     let remove = () => {},
       frame = 0;
     const update = () => {
       remove();
-      const row =
-        navigation &&
-        [...owner.querySelectorAll<HTMLElement>("[data-codex-row]")].find(
-          (element) => element.dataset.codexRow === navigation.rowId,
-        );
-      const occurrence = navigation?.occurrence ?? 0;
-      remove = setTranscriptSearchHighlight(
-        owner,
-        searchPanel === "search" && navigation?.query && row
-          ? findTranscriptMatchRange(row, navigation.query, occurrence)
-          : null,
+      const row = owner.querySelector<HTMLElement>(
+        `[data-codex-row="${CSS.escape(navigation.rowId)}"]`,
       );
+      const range = row
+        ? findTranscriptMatchRange(row, query, navigation.occurrence)
+        : null;
+      remove = setTranscriptSearchHighlight(owner, range);
+      if (!row || !range || pendingSearchReveal.current !== navigation) return;
+      const position = reading.current;
+      const element = viewport();
+      if (
+        position?.anchor !== navigation.rowId ||
+        !element ||
+        !isAgentInteractionVisible() ||
+        useThreadWorkflowActions.getState().panels[activeThreadId] !== "search" ||
+        owner.closest("[inert], [hidden]")
+      )
+        return;
+      const previousTop = element.scrollTop;
+      if (!revealTranscriptMatch(range, element)) return;
+      pendingSearchReveal.current = null;
+      if (element.scrollTop === previousTop) return;
+      // Keep the offset inside this reply when the virtualizer remeasures.
+      reading.current = {
+        ...position,
+        offset:
+          element.getBoundingClientRect().top - row.getBoundingClientRect().top,
+        scrollTop: element.scrollTop,
+        format: "row",
+      };
+      saveReadingPosition(`codex:${activeThreadId}`, reading.current);
     };
     const observer = new MutationObserver(() => {
       cancelAnimationFrame(frame);
@@ -1016,7 +1330,7 @@ const CodexTranscript = memo(function CodexTranscript({
       cancelAnimationFrame(frame);
       remove();
     };
-  }, [navigation, searchPanel, activeThreadId, interactionVisible]);
+  }, [navigation, searchPanel, activeThreadId, interactionVisible, viewport]);
   useLayoutEffect(() => {
     // A page requested from a wheel gesture must still be held in place, so the
     // anchor captured for it outranks the in-progress user-scroll flag.
@@ -1038,13 +1352,15 @@ const CodexTranscript = memo(function CodexTranscript({
     }
     const measurement = virtualizer.measurementsCache[index];
     const anchor = reading.current.anchor;
+    const readerMoved = () =>
+      userScrolling.current && pendingEarlierAnchor.current !== anchor;
     let frame = 0,
       attempts = 0;
     restoringAnchor.current = true;
     const align = () => {
       if (
         pinned.current ||
-        (userScrolling.current && !holding) ||
+        readerMoved() ||
         reading.current?.anchor !== anchor
       )
         return;
@@ -1074,11 +1390,13 @@ const CodexTranscript = memo(function CodexTranscript({
         };
         frame = requestAnimationFrame(() => {
           if (
-            (userScrolling.current && !holding) ||
+            readerMoved() ||
             reading.current?.anchor !== anchor
           )
             return;
-          if (pendingEarlierAnchor.current === anchor)
+          // Remeasuring the loading control can align the old rows before the
+          // requested page arrives. Hold the anchor until that page settles.
+          if (!earlierLoading && pendingEarlierAnchor.current === anchor)
             pendingEarlierAnchor.current = undefined;
           restoringAnchor.current = false;
           if (reading.current)
@@ -1115,7 +1433,7 @@ const CodexTranscript = memo(function CodexTranscript({
   useEffect(() => {
     if (!pinned.current) return;
     const frame = requestAnimationFrame(() => {
-      if (pinned.current) jumpToBottom();
+      if (pinned.current) jumpToBottom("automatic");
     });
     return () => cancelAnimationFrame(frame);
   }, [rows, totalSize, jumpToBottom]);
@@ -1125,6 +1443,8 @@ const CodexTranscript = memo(function CodexTranscript({
     let followFrame = 0;
     let saveTimer: ReturnType<typeof setTimeout>;
     let rememberFrame = 0;
+    let tabFrame = 0;
+    let pendingTab: { event: KeyboardEvent; scrollTop: number } | null = null;
     const remember = (persist = true) => {
       if (restoringAnchor.current) return;
       if (
@@ -1146,7 +1466,7 @@ const CodexTranscript = memo(function CodexTranscript({
       if (persist)
         saveReadingPosition(`codex:${activeThreadId}`, reading.current);
     };
-    let touchStart: { x: number; y: number } | null = null;
+    let touchStart: { x: number; y: number; identifier: number } | null = null;
     let touchLastY = 0;
     let touchScrolling = false;
     const enableReaderBuffer = () => {
@@ -1186,6 +1506,22 @@ const CodexTranscript = memo(function CodexTranscript({
       }
     };
     const onScroll = () => {
+      if (pendingTab && !pendingTab.event.defaultPrevented) {
+        const focused = element.ownerDocument.activeElement;
+        const moved = element.scrollTop - pendingTab.scrollTop;
+        if (
+          Math.abs(moved) > 1 &&
+          focused !== element &&
+          focused !== pendingTab.event.target &&
+          element.contains(focused)
+        ) {
+          // Keep the browser's reveal of a control reached by Tab. Merely
+          // moving focus within the visible viewport does not detach it.
+          pendingTab = null;
+          markUserScroll(moved < 0);
+          if (moved < 0) detachFromBottom();
+        }
+      }
       if (
         pinned.current &&
         !userScrolling.current &&
@@ -1203,7 +1539,7 @@ const CodexTranscript = memo(function CodexTranscript({
             element.clientHeight > 0 &&
             element.scrollHeight - element.scrollTop - element.clientHeight > 4
           )
-            jumpToBottom();
+            jumpToBottom("automatic");
         });
         return;
       }
@@ -1261,6 +1597,8 @@ const CodexTranscript = memo(function CodexTranscript({
       // A new gesture supersedes the previous quiet completion. Its first
       // native scroll must arrive before that completion can mount more rows.
       clearTimeout(saveTimer);
+      pendingSearchReveal.current = null;
+      pendingEarlierAnchor.current = undefined;
       readingAway.current = away;
       userScrolling.current = true;
       restoringAnchor.current = false;
@@ -1271,21 +1609,30 @@ const CodexTranscript = memo(function CodexTranscript({
       setAtBottom(false);
     };
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY === 0) return;
+      if (
+        event.defaultPrevented ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        Math.abs(event.deltaY) <= Math.abs(event.deltaX)
+      )
+        return;
+      const away = event.deltaY < 0;
+      if (nestedScrollerOwnsInput(event, element, away ? "up" : "down"))
+        return;
       const readyReader =
         !pinned.current &&
         !restoringAnchor.current &&
         reading.current?.atBottom === false &&
         reading.current.scrollTop === element.scrollTop &&
         virtualizer.scrollOffset === element.scrollTop;
-      markUserScroll(event.deltaY < 0);
+      markUserScroll(away);
       // A previous native scroll has already established this reading point.
       // Finish its buffer before the next wheel's default movement begins.
       // First detachment still waits for the native offset in onScroll.
       if (readyReader) enableReaderBuffer();
       // Release before the browser's scroll event so live updates cannot steal
       // even a small upward trackpad movement in the same frame.
-      if (event.deltaY < 0) detachFromBottom();
+      if (away) detachFromBottom();
       else if (
         element.scrollHeight - element.scrollTop - element.clientHeight <=
         1
@@ -1293,22 +1640,34 @@ const CodexTranscript = memo(function CodexTranscript({
         jumpToBottom();
     };
     const onTouchStart = (event: TouchEvent) => {
-      const touch = event.touches[0];
-      touchStart = touch ? { x: touch.clientX, y: touch.clientY } : null;
+      const touch = event.touches.length === 1 ? event.touches[0] : null;
+      touchStart = touch
+        ? { x: touch.clientX, y: touch.clientY, identifier: touch.identifier }
+        : null;
       touchLastY = touch?.clientY ?? 0;
       touchScrolling = false;
     };
+    const onTouchEnd = () => {
+      touchStart = null;
+      touchScrolling = false;
+    };
     const onTouchMove = (event: TouchEvent) => {
-      const touch = event.touches[0];
-      if (!touch || !touchStart) return;
+      const touch = event.touches.length === 1 ? event.touches[0] : null;
+      if (!touch || !touchStart || touch.identifier !== touchStart.identifier) {
+        onTouchEnd();
+        return;
+      }
       const dy = Math.abs(touch.clientY - touchStart.y);
       if (dy > 8 && dy > Math.abs(touch.clientX - touchStart.x))
         touchScrolling = true;
       const direction = touch.clientY - touchLastY;
       touchLastY = touch.clientY;
       if (touchScrolling && direction !== 0) {
-        markUserScroll(direction > 0);
-        if (direction > 0) detachFromBottom();
+        const away = direction > 0;
+        if (nestedScrollerOwnsInput(event, element, away ? "up" : "down"))
+          return;
+        markUserScroll(away);
+        if (away) detachFromBottom();
         else if (
           element.scrollHeight - element.scrollTop - element.clientHeight <=
           1
@@ -1316,15 +1675,27 @@ const CodexTranscript = memo(function CodexTranscript({
           jumpToBottom();
       }
     };
-    const onTouchEnd = () => {
-      touchStart = null;
-      touchScrolling = false;
-    };
     const onKey = (event: KeyboardEvent) => {
+      if (
+        event.key === "Tab" &&
+        !event.defaultPrevented &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey
+      ) {
+        pendingTab = { event, scrollTop: element.scrollTop };
+        cancelAnimationFrame(tabFrame);
+        tabFrame = requestAnimationFrame(() => {
+          pendingTab = null;
+        });
+        return;
+      }
       if (isTranscriptScrollKey(event)) {
         const away =
           ["ArrowUp", "PageUp", "Home"].includes(event.key) ||
           (event.key === " " && event.shiftKey);
+        if (nestedScrollerOwnsInput(event, element, away ? "up" : "down"))
+          return;
         markUserScroll(away);
         if (away) detachFromBottom();
         else if (
@@ -1364,6 +1735,7 @@ const CodexTranscript = memo(function CodexTranscript({
       element.removeEventListener("scroll", onScroll);
       element.removeEventListener("wheel", onWheel);
       cancelAnimationFrame(followFrame);
+      cancelAnimationFrame(tabFrame);
       element.removeEventListener("touchstart", onTouchStart);
       element.removeEventListener("touchmove", onTouchMove);
       element.removeEventListener("touchend", onTouchEnd);
@@ -1389,11 +1761,18 @@ const CodexTranscript = memo(function CodexTranscript({
   }, [activeThreadId, viewport, virtualizer, jumpToBottom]);
   const pendingPinnedResize = useRef(false);
   useLayoutEffect(() => {
+    if (pendingSteeringCardReveal.current) {
+      pendingSteeringCardReveal.current = false;
+      if (pinned.current && transcriptVisible && isAgentInteractionVisible()) {
+        jumpToBottom();
+        revealLatestInCardList(latestRef.current);
+      }
+    }
     if (!pendingPinnedResize.current) return;
     pendingPinnedResize.current = false;
     // The virtualizer's following commit also moves the trailing padding and
     // latest marker. Complete only that resize's follow before its paint.
-    if (pinned.current) jumpToBottom();
+    if (pinned.current) jumpToBottom("automatic");
   });
   const lastRowKey = rows.at(-1)?.key;
   const lastMountedKey = virtualizer.getVirtualItems().at(-1)?.key;
@@ -1417,11 +1796,11 @@ const CodexTranscript = memo(function CodexTranscript({
         )
       ) {
         pendingPinnedResize.current = true;
-        jumpToBottom();
+        jumpToBottom("automatic");
         return;
       }
       frame = requestAnimationFrame(() => {
-        if (pinned.current) jumpToBottom();
+        if (pinned.current) jumpToBottom("automatic");
       });
     });
     if (element) observer.observe(element);
@@ -1446,9 +1825,11 @@ const CodexTranscript = memo(function CodexTranscript({
         running={runtime.running}
         inspection={inspection}
         historyComplete={!earlierAvailable}
+        historyLoadingEarlier={earlierLoading}
         onLoadEarlier={() => codexService.loadEarlierHistory(activeThreadId)}
         onNavigate={navigateToMessage}
         onPrepareMatch={prepareSearchMatch}
+        onCloseSearch={focusTranscript}
       />
       <ThreadUserNavigationRail
         rows={workflow.messages}
@@ -1465,17 +1846,27 @@ const CodexTranscript = memo(function CodexTranscript({
         <ScrollArea
           ref={rootRef}
           className="codex-transcript-scroll-area h-full px-4 pb-4"
+          viewportProps={{
+            role: "region",
+            "aria-label": t("transcript.region"),
+            tabIndex: 0,
+          }}
         >
           <div
             ref={contentRef}
             className="codex-transcript-surface thread-surface mx-auto py-4"
           >
-            {earlierAvailable && (
+            {earlierPager.mounted && (
               <div className="session-earlier-history">
                 <button
+                  ref={earlierPager.ref}
                   type="button"
-                  disabled={earlierLoading}
+                  tabIndex={-1}
+                  aria-disabled={
+                    earlierLoading || !earlierAvailable || undefined
+                  }
                   onClick={() => {
+                    if (earlierLoading || !earlierAvailable) return;
                     anchorBeforeEarlierLoad();
                     void codexService.loadEarlierHistory(activeThreadId);
                   }}
@@ -1503,6 +1894,7 @@ const CodexTranscript = memo(function CodexTranscript({
                 turnId={completionTarget.turnId}
               />
             )}
+            <CodexSteeringEchoes echoes={steeringSlots.beforeRows} />
             <div
               ref={rowListRef}
               style={{
@@ -1511,6 +1903,11 @@ const CodexTranscript = memo(function CodexTranscript({
                 overflowAnchor: "none",
               }}
             >
+              <HistoryPrependSnapshot
+                rows={rows}
+                capture={captureEarlierReadingPosition}
+                hold={holdEarlierReadingPosition}
+              />
               {virtualizer.getVirtualItems().map((item) => {
                 const row = transcriptRowForVirtualItem(rows, item);
                 if (!row) return null;
@@ -1552,6 +1949,15 @@ const CodexTranscript = memo(function CodexTranscript({
                             row.work?.turnId ===
                               streamingMessage.turnId
                           }
+                          activityBlock={
+                            liveTurnId &&
+                            (row.work?.turnId === liveTurnId || row.activity?.turnId === liveTurnId)
+                              ? activityBlock
+                              : undefined
+                          }
+                          pauseActivity={
+                            !!row.activity && row.activity.turnId !== liveTurnId
+                          }
                           nativeEditUser={
                             row.key === workflow.lastUserRowId
                           }
@@ -1560,6 +1966,7 @@ const CodexTranscript = memo(function CodexTranscript({
                           }
                           getHookRuns={rowHooks}
                         />
+                        <CodexSteeringEchoes echoes={steeringSlots.afterRow.get(row.key)} />
                         <GoalTranscriptAnnouncements
                           announcements={goalSlots.afterRow.get(
                             row.key,
@@ -1581,6 +1988,7 @@ const CodexTranscript = memo(function CodexTranscript({
                 );
               })}
             </div>
+            <CodexSteeringEchoes echoes={steeringSlots.beforeStream} />
             {streamingMessage && (
               <TranscriptRowBoundary
                 key={`${streamingMessage.turnId}:${streamingMessage.itemId}`}
@@ -1613,6 +2021,7 @@ const CodexTranscript = memo(function CodexTranscript({
                 </div>
               </TranscriptRowBoundary>
             )}
+            <CodexSteeringEchoes echoes={steeringSlots.afterStream} />
             <div className="space-y-2">
               <CodexDeliveryEchoes threadId={activeThreadId} events={events} />
               <CodexHistoryNotice
@@ -1631,17 +2040,15 @@ const CodexTranscript = memo(function CodexTranscript({
                 }}
               />
               <ApprovalItem currentThreadId={activeThreadId} />
-              {!rows.some((row) => row.work?.turnId === turnTiming?.turnId) && (
-                <WorkingIndicator
-                  threadId={activeThreadId}
-                  turnTiming={turnTiming}
-                  retryNotice={retryNotice}
-                  hasLiveMessage={
-                    !!streamingMessage?.length &&
-                    turnTiming?.turnId === streamingMessage.turnId
-                  }
-                />
-              )}
+              <WorkingIndicator
+                threadId={activeThreadId}
+                turnTiming={turnTiming}
+                liveTurnId={liveTurnId}
+                retryNotice={retryNotice}
+                hasLiveMessage={liveOutput}
+                status={standaloneStatus}
+                showWorkNotice={!hasWorkHeader}
+              />
               <RequestUserInputItem currentThreadId={activeThreadId} />
               <ElicitationItem currentThreadId={activeThreadId} />
               <PermissionsItem currentThreadId={activeThreadId} />
@@ -1671,11 +2078,22 @@ const CodexTranscript = memo(function CodexTranscript({
         threadId={activeThreadId}
         suppressStatus={Boolean(historyError)}
       />
-      {!isAtBottom && (
+      {(!isAtBottom || latestClippedByList) && (
         <ScrollToBottomButton
-          onClick={jumpToBottom}
-          bottomClassName="bottom-4"
-          label={hasNewMessages ? "有新消息" : "回到最新"}
+          onActivate={(event) => {
+            const element = viewport();
+            if (event.type === "click" && event.detail === 0) {
+              // Keyboard reading in a split pane does not select its composer.
+              event.stopPropagation();
+              element?.focus({ preventScroll: true });
+            }
+            jumpToBottom();
+            revealLatestInCardList(latestRef.current);
+          }}
+          label={t("transcript.latest")}
+          newMessagesAriaLabel={
+            hasNewMessages ? t("transcript.latestWithNewMessages") : undefined
+          }
         />
       )}
     </div>

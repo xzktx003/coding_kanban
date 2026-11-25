@@ -149,6 +149,11 @@ export const en = {
     noResults: "No matching skills found",
   },
   thread: {
+    transcript: {
+      region: "Conversation",
+      latest: "Back to latest",
+      latestWithNewMessages: "New messages, back to latest",
+    },
     accountUsage: {
       configNotices: "Configuration notices",
       file: "File",
@@ -297,6 +302,7 @@ export const en = {
       webLeading: "Searched the web",
       webFollowing: "searched the web",
       thinking: "Thinking",
+      waitingForAnswer: "Waiting for your answer",
       editing: "Editing files",
       searchingQuery: "Searching the web for {{query}}",
       activity: "Activity",
@@ -460,6 +466,8 @@ export const en = {
       openSide: "Open plan in side panel",
     },
     fileChanges: {
+      detailIdentity: "Could not verify that this file belongs to the change",
+      diffTooLarge: "Diff too large to preview. You can copy the full patch.",
       viewFile: "Open file {{filename}}",
       editedFilesUnknown: "Edited files",
       editedSingle: "Edited {{filename}}",

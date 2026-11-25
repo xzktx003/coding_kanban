@@ -46,6 +46,46 @@ it("renders a complete live GFM table as a table", () => {
 });
 
 it.each([
+  ['```ts title="example.ts"', "```", "ts"],
+  ["~~~ c++ file=demo.cpp", "~~~~", "c++"],
+])(
+  "keeps prose outside an annotated live code fence (%s)",
+  (open, close, language) => {
+    const source = `${open}\nconst value = 1;`;
+    const view = render(<LiveMarkdownTail value={source} />);
+    const code = `[data-language="${language}"] code`;
+    expect(view.container.querySelector(code)?.textContent).toBe(
+      "const value = 1;",
+    );
+
+    view.rerender(
+      <LiveMarkdownTail value={`${source}\n${close}\n\n**Back to prose**`} />,
+    );
+    expect(view.container.querySelector(code)?.textContent).toBe(
+      "const value = 1;",
+    );
+    expect(view.container.querySelector("strong")?.textContent).toBe(
+      "Back to prose",
+    );
+    expect(
+      view.container.querySelectorAll(".codex-native-code-fence"),
+    ).toHaveLength(1);
+  },
+);
+
+it("keeps an indented fence marker inside the live code it belongs to", () => {
+  const view = render(
+    <LiveMarkdownTail
+      value={"  ```txt\n    ```\n  still code\n  ```\n\n**Prose**"}
+    />,
+  );
+  expect(view.container.querySelector("code")?.textContent).toBe(
+    "  ```\nstill code",
+  );
+  expect(view.container.querySelector("strong")?.textContent).toBe("Prose");
+});
+
+it.each([
   DIRECTIVE,
   "【/owner/source.ts†L8】",
 ])(

@@ -2,12 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import Fastify from "fastify";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { registerSessionFollowupRoutes } from "./session-followups.js";
 import { FollowupRejected } from "../services/codex-followups.js";
+import { createSessionRuntimeProtocol } from "../services/session-runtime-protocol.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -19,6 +20,78 @@ const body = {
   parameters: { model: "saved" },
   mode: "queue",
 };
+
+test("legacy review returns its exact receipt and recovers it after a gateway restart without dispatch", async () => {
+  const root = await mkdtemp(join(tmpdir(), "legacy-review-receipt-"));
+  const file = join(root, "followups.json");
+  const route = "/api/session/followups/review";
+  const calls: string[] = [];
+  const start = async (instance: string) => {
+    const app = Fastify();
+    const protocol = createSessionRuntimeProtocol(async () => ({
+      status: "ok", instance, capabilities: { codexOwnership: true },
+    }));
+    registerSessionFollowupRoutes(app, {
+      origin: () => null,
+      file,
+      protocol,
+      autoStart: false,
+      runtime: {
+        statuses: async () => ({ thread: "idle" }),
+        call: async (method, params) => {
+          assert.equal(method, "review/start");
+          calls.push(method);
+          if (params.delivery === "inline") throw new Error("acknowledgement lost");
+          return { reviewThreadId: "detached-thread", turn: { id: "review-turn", status: "inProgress", items: [] } };
+        },
+      },
+    });
+    return { app, scope: (await protocol.read()).scopeToken };
+  };
+  const payload = {
+    threadId: "thread", operationId: "detached-operation", delivery: "detached",
+    target: { type: "custom", instructions: "private review instructions" },
+  };
+  const accepted = {
+    threadId: "thread", operationId: "detached-operation", status: "accepted",
+    reviewThreadId: "detached-thread", turn: { id: "review-turn", status: "inProgress", items: [] },
+  };
+  let live = await start("instance-a");
+  const submit = (input = payload) => live.app.inject({
+    method: "POST", url: route, payload: { ...input, expectedScope: live.scope },
+  });
+  const read = (operationId: string, scope = live.scope, threadId = "thread") => live.app.inject({
+    url: `${route}?threadId=${threadId}&operationId=${operationId}&expectedScope=${scope}`,
+  });
+  try {
+    const first = await submit();
+    assert.equal(first.statusCode, 200, first.body);
+    assert.deepEqual(first.json(), accepted);
+    const pending = { ...payload, delivery: "inline", operationId: "lost-operation" };
+    assert.equal((await submit(pending)).json().status, "unknown");
+    const originalScope = live.scope;
+    await live.app.close();
+    live = await start("instance-a");
+    const recovered = await read(payload.operationId);
+    assert.deepEqual(recovered.json(), accepted);
+    assert.equal(recovered.headers["cache-control"], "no-store");
+    assert.equal((await read(payload.operationId, originalScope)).statusCode, 409);
+    assert.equal((await read(payload.operationId, live.scope, "other-thread")).statusCode, 409);
+    assert.deepEqual((await submit()).json(), accepted);
+    assert.equal((await read(pending.operationId)).json().status, "unknown");
+    assert.equal((await submit(pending)).json().status, "unknown");
+    assert.equal((await submit({ ...payload, operationId: "new-operation" })).statusCode, 409);
+    await live.app.close();
+    live = await start("instance-b");
+    assert.equal((await read(payload.operationId)).statusCode, 409);
+    assert.equal((await submit()).statusCode, 409);
+    assert.equal(calls.length, 2);
+    assert.doesNotMatch(await readFile(file, "utf8"), /private review instructions/);
+  } finally {
+    await live.app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("an older runtime without the public queue route remains readable through its guarded raw call", async () => {
   const app = Fastify();

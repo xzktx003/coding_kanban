@@ -488,6 +488,65 @@ test("a lost submission response keeps the draft and retries the same message on
   }
 });
 
+for (const width of [1440, 390]) test(`review recovery follows the original result even when the active thread disallows inline review (${width}px)`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 852 });
+  const f = await setup(page);
+  const writes: string[] = [], reads: string[] = [];
+  await page.route(/\/api\/session\/followups\/review(?:\?|$)/, async (route) => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      const body = request.postDataJSON();
+      expect(body).toMatchObject({
+        threadId: "ux-0", delivery: "detached", expectedScope: "ux-fixture-native-scope",
+      });
+      writes.push(body.operationId);
+      await route.fulfill({ json: { operationId: body.operationId, threadId: body.threadId, status: "unknown" } });
+      return;
+    }
+    const query = new URL(request.url()).searchParams;
+    expect(query.get("threadId")).toBe("ux-0");
+    expect(query.get("expectedScope")).toBe("ux-fixture-native-scope");
+    const operationId = query.get("operationId")!;
+    reads.push(operationId);
+    const review = {
+      ...f.fixture.threads[0], id: "recovered-review", status: { type: "idle" }, turns: [],
+    };
+    f.fixture.threads.push(review);
+    await route.fulfill({ json: {
+      operationId, threadId: "ux-0", status: "accepted", reviewThreadId: review.id,
+      turn: { id: "recovered-turn", status: "completed", items: [] },
+    } });
+  });
+  try {
+    const editor = page.locator(".session-agent-view [contenteditable=true]").first();
+    await editor.fill("主会话草稿仍然保留");
+    await composerAction(page, "代码审查");
+    const review = page.getByRole("dialog", { name: "代码审查", exact: true });
+    await review.getByRole("combobox", { name: "审查方式" }).selectOption("detached");
+    await review.getByRole("button", { name: "开始审查", exact: true }).click();
+    await expect(review.getByRole("button", { name: "核对审查结果", exact: true })).toBeVisible();
+    // The delivery preference can change elsewhere while this receipt is pending.
+    await page.evaluate(async (url) => {
+      const { useFollowupSettingsStore } = await import(url);
+      useFollowupSettingsStore.getState().setReviewDelivery("inline");
+    }, f.settingsUrl());
+    if (width === 390) {
+      await review.getByRole("button", { name: "取消", exact: true }).click();
+      await composerAction(page, "代码审查");
+    }
+    await review.getByRole("button", { name: "核对审查结果", exact: true }).click();
+    await expect.poll(() => reads.length).toBe(1);
+    await expect(page.getByRole("region", { name: "独立代码审查", exact: true })).toBeVisible();
+    expect(writes).toHaveLength(1);
+    expect(reads).toEqual(writes);
+    await expect(editor).toHaveText("主会话草稿仍然保留");
+    await expect(page.locator('[data-tab-key="codex:ux-0"]')).toHaveAttribute("aria-selected", "true");
+    expect(f.errors).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
 test("configured modifier Enter and inline custom review preserve the draft", async ({
   page,
 }) => {

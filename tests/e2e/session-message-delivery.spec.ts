@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import { installSessionUxFixture, seedSessionUx } from "./session-ux-fixture";
+import { composerAction, openComposerStatus } from "./session-composer-actions";
 // These cases inject notifications explicitly. Keep their isolated stream open;
 // the generic finite SSE fixture otherwise creates unrelated reconnect/history races.
 test.beforeEach(async ({ page }) => {
@@ -365,6 +366,463 @@ test("clears the captured draft from an exact queue receipt when working events 
   // complete queue snapshot may arrive later without holding the composer.
   await expect(editor(page)).toHaveText("");
   await expect(page.locator("[data-delivery-echo]")).toHaveCount(0);
+});
+
+async function runningSteerFixture(page: Page) {
+  const fixture = await installSessionUxFixture(page, 2);
+  const turn = {
+    id: "steering-turn",
+    status: "inProgress",
+    items: [{
+      type: "userMessage",
+      id: "initial-input",
+      content: [{ type: "text", text: "继续检查会话回显", text_elements: [] }],
+    }],
+    startedAt: Math.floor(Date.now() / 1000) - 5,
+    durationMs: null,
+    error: null,
+  };
+  Object.assign(fixture.threads[0], {
+    status: { type: "active", activeFlags: [] },
+    turns: [turn],
+  });
+  return { fixture, turn };
+}
+
+async function openSteerFixture(page: Page) {
+  await page.goto("/?mode=session", { waitUntil: "domcontentloaded" });
+  await seedSessionUx(page, 2);
+  await selectFirst(page);
+}
+
+async function holdComposerDraftFlush(page: Page, threadId: string) {
+  await page.evaluate(async (target) => {
+    const mounted = (path: string) => import(
+      performance.getEntriesByType("resource").findLast(
+        (entry) => new URL(entry.name).pathname === path,
+      )?.name ?? path
+    );
+    const [{ composerDrafts }, { sessionDraftKey }] = await Promise.all([
+      mounted("/src/session-mode/components/codex/composer/v2/drafts.ts"),
+      mounted("/src/session-mode/stores/useSessionDraftStore.ts"),
+    ]);
+    const owner = sessionDraftKey("codex", target);
+    const flush = composerDrafts.flush;
+    const state = { started: false, release: () => {} };
+    const waiting = new Promise<void>((resolve) => { state.release = resolve; });
+    Object.assign(window, { steerDraftFlush: state });
+    composerDrafts.flush = async (key: string) => {
+      if (key === owner) {
+        state.started = true;
+        await waiting;
+      }
+      return flush(key);
+    };
+  }, threadId);
+  return {
+    started: () => page.evaluate(() => (window as any).steerDraftFlush.started),
+    release: () => page.evaluate(() => (window as any).steerDraftFlush.release()),
+  };
+}
+
+for (const width of [393, 1440])
+  test(`shows a supplement before draft save and the native steering reply (${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 852 });
+    const { fixture, turn } = await runningSteerFixture(page);
+    let submission: Route | undefined;
+    await page.route("**/api/session/followups/submit", (route) => { submission = route; });
+    await openSteerFixture(page);
+
+    const input = editor(page);
+    const text = "先确认本轮回显，再检查下一步";
+    await input.fill(text);
+    await expect(page.getByRole("button", { name: "加入队列", exact: true })).toBeEnabled();
+    const draft = await holdComposerDraftFlush(page, "ux-0");
+    if (width === 393) await composerAction(page, "立即引导当前任务");
+    else await input.press("Control+Shift+Enter");
+    const transcript = page.locator(".session-agent-view .codex-transcript-surface");
+    const preparing = transcript.locator(`[data-steering-turn="${turn.id}"]`);
+    await expect.poll(draft.started).toBe(true);
+    await expect(preparing.getByText(text, { exact: true })).toBeInViewport({ timeout: 2500 });
+    await expect(preparing.getByRole("status")).toHaveText("正在引导");
+    expect(submission).toBeUndefined();
+    const bubble = await preparing.elementHandle();
+    await draft.release();
+    await expect.poll(() => !!submission).toBe(true);
+    const { id, mode, threadId, expectedTurnId } = submission!.request().postDataJSON();
+    expect({ mode, threadId, expectedTurnId }).toEqual({
+      mode: "steer", threadId: "ux-0", expectedTurnId: turn.id,
+    });
+    const echo = transcript.locator(`[data-delivery-echo="${id}"]`);
+    await expect(echo.getByText(text, { exact: true })).toBeVisible({ timeout: 4000 });
+    expect(await echo.evaluate((node, previous) => node === previous, bubble)).toBe(true);
+    await expect(echo.getByRole("status")).toHaveText("正在引导");
+    await expect(input).toHaveText(text);
+    const accepted = { id, status: "sent", turnId: turn.id };
+    await submission!.fulfill({
+      json: {
+        authority: "native", revision: 1, paused: null, accepted,
+        ...(width === 393 ? {
+          snapshotComplete: false,
+          items: [{ ...accepted, threadId, mode, authority: "native", receiptOnly: true, text: "", images: [] }],
+        } : { items: [] }),
+      },
+    });
+    await expect(input).toHaveText("");
+    await expect(echo.getByText(text, { exact: true })).toBeVisible();
+
+    const final = {
+      type: "agentMessage", id: "steered-answer", phase: "final_answer", text: "本轮已按补充说明检查",
+    };
+    const nextInput = {
+      type: "userMessage", id: "next-input", clientId: id,
+      content: [{ type: "text", text: "另一轮的输入", text_elements: [] }],
+    };
+    const nextTurn = { ...turn, id: "next-turn", items: [nextInput] };
+    const completedTurn = {
+      ...turn, status: "completed", items: [...turn.items, final], durationMs: 6000,
+    };
+    fixture.threads[0].turns = [completedTurn, nextTurn];
+    await push(page, [
+      { method: "item/completed", params: { threadId, turnId: turn.id, item: final } },
+      { method: "turn/completed", params: { threadId, turn: completedTurn } },
+      { method: "turn/started", params: { threadId, turn: nextTurn } },
+      { method: "item/completed", params: { threadId, turnId: nextTurn.id, item: nextInput } },
+    ]);
+    await expect(transcript.getByText(nextInput.content[0].text, { exact: true })).toBeVisible();
+    await expect(echo).toBeVisible();
+    await expect(transcript.getByText(final.text, { exact: true })).toBeVisible();
+    const answer = await transcript.getByText(final.text, { exact: true }).elementHandle();
+    expect(await echo.evaluate((node, reply) =>
+      !!(node.compareDocumentPosition(reply!) & Node.DOCUMENT_POSITION_FOLLOWING), answer)).toBe(true);
+
+    const item = {
+      type: "userMessage", id: "native-steering-input", clientId: id,
+      content: [{ type: "text", text, text_elements: [] }],
+    };
+    completedTurn.items.splice(1, 0, item);
+    await push(page, [
+      { method: "item/started", params: { threadId, turnId: turn.id, item } },
+      { method: "item/completed", params: { threadId, turnId: turn.id, item } },
+    ]);
+    await expect(echo).toHaveCount(0);
+    await expect(transcript.getByText(text, { exact: true })).toHaveCount(1);
+  });
+
+for (const { width, panel } of [
+  { width: 393, panel: null },
+  { width: 1440, panel: null },
+  { width: 393, panel: "queue" },
+  { width: 393, panel: "status" },
+])
+  test(`shows a queued message at once when steering and removes it on refusal (${width}px, ${panel ?? "inline"})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const { turn } = await runningSteerFixture(page);
+    const queued = {
+      id: "native_queued-input", nativeQueuedSubmissionId: "queued-input",
+      nativeClientUserMessageId: "original-client", threadId: "ux-0", authority: "native",
+      text: "从队列引导本轮", images: [], parameters: {}, mode: "queue", status: "queued",
+      createdAt: 1, fingerprint: "fixture",
+    };
+    await page.route("**/api/session/followups?**", (route) =>
+      route.fulfill({ json: { authority: "native", revision: 1, paused: null, items: [queued] } }),
+    );
+    let mutation: Route | undefined;
+    let writes = 0;
+    await page.route("**/api/session/followups/change", (route) => {
+      mutation = route;
+      writes++;
+    });
+    await openSteerFixture(page);
+    if (panel === "queue")
+      await page.getByRole("button", { name: "查看发送配置与上下文", exact: true }).click();
+    if (panel === "status") await openComposerStatus(page);
+    const dialog = panel
+      ? page.getByRole("dialog", { name: panel === "queue" ? "待发送消息 · 1" : "输入状态与消息队列" })
+      : undefined;
+    const steer = (dialog ?? page).getByRole("button", { name: "立即引导", exact: true });
+    await expect(steer).toBeEnabled();
+    let access: Route | undefined;
+    await page.route("**/api/codex/thread/access", (route) => { access = route; });
+    await steer.click();
+    await expect.poll(() => !!access).toBe(true);
+    if (dialog) await expect(dialog).toBeHidden({ timeout: 2500 });
+    await expect(page.locator(`.codex-transcript-surface [data-steering-turn="${turn.id}"]`)
+      .getByText(queued.text, { exact: true })).toBeInViewport({ timeout: 2000 });
+    expect(mutation).toBeUndefined();
+    await page.unroute("**/api/codex/thread/access");
+    await access!.fulfill({ json: { state: "owned", reason: "", generation: 1 } });
+    await expect.poll(() => !!mutation).toBe(true);
+    const { action, operationId } = mutation!.request().postDataJSON();
+    expect(action).toEqual({ type: "steer", id: queued.id, expectedTurnId: turn.id });
+    const echo = page.locator(`.codex-transcript-surface [data-delivery-echo="queued_steer_${operationId}"]`);
+    await expect(echo.getByText(queued.text, { exact: true })).toBeVisible({ timeout: 4000 });
+    await mutation!.fulfill({ json: {
+      authority: "native", revision: 1, paused: null, items: [queued],
+      operation: { id: operationId, status: "rejected", error: "当前轮次已变化" },
+    } });
+    await expect(echo).toHaveCount(0);
+    await expect(page.locator(".session-followup-text").filter({ visible: true })).toHaveText(queued.text);
+    await expect(page.locator(".session-queue-shelf").getByRole("button", { name: "立即引导", exact: true })).toBeEnabled();
+    expect(writes).toBe(1);
+  });
+
+test("expanded editing reveals the steering message before draft verification and keeps the draft on refusal", async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 844 });
+  const { turn } = await runningSteerFixture(page);
+  let submission: Route | undefined;
+  let writes = 0;
+  await page.route("**/api/session/followups/submit", (route) => {
+    writes++;
+    submission = route;
+  });
+  await openSteerFixture(page);
+  const input = editor(page);
+  const text = "请先完成刚才展开编辑的补充说明";
+  await input.fill(text);
+  await page.getByRole("button", { name: "附加文件", exact: true }).click();
+  await page.getByLabel("运行中发送方式", { exact: true }).selectOption("steer");
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("运行中发送方式", { exact: true })).toBeHidden();
+  await composerAction(page, "展开编辑");
+  const expanded = page.getByRole("dialog", { name: "展开编辑", exact: true });
+  const draft = await holdComposerDraftFlush(page, "ux-0");
+  await expanded.getByRole("button", { name: "引导当前任务", exact: true }).click();
+  await expect.poll(draft.started).toBe(true);
+  expect(writes).toBe(0);
+  await expect(expanded).toBeHidden({ timeout: 2500 });
+  const echo = page.locator(`.codex-transcript-surface [data-steering-turn="${turn.id}"]`);
+  await expect(echo.getByText(text, { exact: true })).toBeInViewport();
+  await expect(echo.getByRole("status")).toHaveText("正在引导");
+
+  await draft.release();
+  await expect.poll(() => writes).toBe(1);
+  const { expectedTurnId, mode, threadId } = submission!.request().postDataJSON();
+  expect({ expectedTurnId, mode, threadId }).toEqual({
+    expectedTurnId: turn.id, mode: "steer", threadId: "ux-0",
+  });
+  await submission!.fulfill({
+    status: 409,
+    json: { error: "当前轮次已结束", deliveryStage: "not-started" },
+  });
+  await expect(echo).toHaveCount(0);
+  await expect(input).toHaveText(text);
+  await expect(page.getByText("当前轮次已结束", { exact: true })).toBeVisible();
+  expect(writes).toBe(1);
+});
+
+for (const width of [393, 1440])
+  test(`shows steering below the current plan while the write is pending (${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 780 });
+    const { turn } = await runningSteerFixture(page);
+    let submission: Route | undefined;
+    await page.route("**/api/session/followups/submit", (route) => { submission = route; });
+    await openSteerFixture(page);
+    const plan = Array.from({ length: 40 }, (_, index) => ({
+      step: `验收步骤 ${index + 1}`,
+      status: index === 0 ? "inProgress" : "pending",
+    }));
+    await push(page, [{
+      method: "turn/plan/updated",
+      params: { threadId: "ux-0", turnId: turn.id, explanation: "当前工作计划", plan },
+    }]);
+    const transcript = page.locator(".session-agent-view .codex-transcript-surface");
+    const lastStep = transcript.getByText(plan.at(-1)!.step, { exact: true });
+    await expect(lastStep).toBeInViewport();
+    const text = "先执行第一项，其余步骤稍后再做";
+    await editor(page).fill(text);
+    await expect(page.getByRole("button", { name: "加入队列", exact: true })).toBeEnabled();
+    if (width === 393) await composerAction(page, "立即引导当前任务");
+    else await editor(page).press("Control+Shift+Enter");
+    await expect.poll(() => !!submission).toBe(true);
+    const { id, expectedTurnId } = submission!.request().postDataJSON();
+    expect(expectedTurnId).toBe(turn.id);
+    const echo = transcript.locator(`[data-delivery-echo="${id}"]`);
+    await expect(echo.getByText(text, { exact: true })).toBeInViewport({
+      ratio: 0.9,
+      timeout: 2000,
+    });
+    const planTail = await lastStep.elementHandle();
+    expect(await echo.evaluate((node, tail) =>
+      !!(tail!.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING), planTail)).toBe(true);
+    await expect(echo.getByRole("status")).toHaveText("正在引导");
+    await submission!.fulfill({
+      json: {
+        authority: "native", revision: 1, paused: null, items: [],
+        accepted: { id, status: "sent", turnId: turn.id },
+      },
+    });
+    await expect(editor(page)).toHaveText("");
+    await expect(echo.getByText(text, { exact: true })).toBeInViewport();
+    await push(page, [{
+      method: "turn/plan/updated",
+      params: {
+        threadId: "ux-0", turnId: turn.id, explanation: "根据引导更新计划",
+        plan: plan.slice(0, 2),
+      },
+    }]);
+    const laterPlan = transcript.getByText("根据引导更新计划", { exact: true });
+    await expect(laterPlan).toBeVisible();
+    const later = await laterPlan.elementHandle();
+    expect(await echo.evaluate((node, element) =>
+      !!(node.compareDocumentPosition(element!) & Node.DOCUMENT_POSITION_FOLLOWING), later)).toBe(true);
+  });
+
+for (const layout of ["多会话网格", "会话列表"]) {
+  test(`reveals a steering message when the mobile keyboard clips a card in ${layout}`, async ({ page }) => {
+    await page.setViewportSize({ width: 393, height: 844 });
+    const { turn } = await runningSteerFixture(page);
+    let submission: Route | undefined;
+    let writes = 0;
+    await page.route("**/api/session/followups/submit", (route) => {
+      writes++;
+      submission = route;
+    });
+    await openSteerFixture(page);
+    await page.getByRole("button", { name: "更多功能", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: layout, exact: true }).click();
+    // Reopen a card whose height the user previously set in the grid.
+    await page.evaluate(async () => {
+      const path = "/src/session-mode/stores/useAgentCenterStore.ts";
+      const { useAgentCenterStore } = await import(
+        performance.getEntriesByType("resource").findLast(
+          (entry) => new URL(entry.name).pathname === path,
+        )?.name ?? path
+      );
+      useAgentCenterStore.getState().setCardSize("ux-0", { width: 340, height: 460 });
+    });
+    const card = page.locator('[data-session-card="ux-0"]');
+    const latest = card.locator("[data-session-latest]");
+    const viewport = card.locator(".codex-transcript-scroll-area [data-slot='scroll-area-viewport']");
+    await push(page, [{
+      method: "turn/plan/updated",
+      params: {
+        threadId: "ux-0",
+        turnId: turn.id,
+        explanation: "等待处理的长计划",
+        plan: Array.from({ length: 40 }, (_, index) => ({
+          step: `继续检查第 ${index + 1} 项`,
+          status: index === 0 ? "inProgress" : "pending",
+        })),
+      },
+    }]);
+    await expect(latest).toBeInViewport();
+    const input = editor(page);
+    const text = "先验证这个卡片中的最新步骤";
+    await input.fill(text);
+    const draft = await holdComposerDraftFlush(page, "ux-0");
+    // Model an open keyboard shrinking the usable screen around a fixed-height
+    // conversation card. Only its outer list is hiding the newest content.
+    await page.setViewportSize({ width: 393, height: 360 });
+    await expect.poll(() => latest.evaluate((node) =>
+      node.getBoundingClientRect().bottom -
+        node.closest(".session-card-list")!.getBoundingClientRect().bottom)).toBeGreaterThan(100);
+    await expect.poll(() => viewport.evaluate((node) =>
+      node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThanOrEqual(1);
+    await input.press("Control+Shift+Enter");
+    await expect.poll(draft.started).toBe(true);
+    expect(writes).toBe(0);
+    const echo = card.locator(`[data-steering-turn="${turn.id}"]`);
+    await expect(echo.getByRole("status")).toHaveText("正在引导");
+    await expect(echo.getByText(text, { exact: true })).toBeInViewport({ ratio: 0.9, timeout: 2500 });
+    await expect(input).toBeFocused();
+
+    await draft.release();
+    await expect.poll(() => writes).toBe(1);
+    const { id, threadId, expectedTurnId, mode } = submission!.request().postDataJSON();
+    expect({ threadId, expectedTurnId, mode }).toEqual({
+      threadId: "ux-0", expectedTurnId: turn.id, mode: "steer",
+    });
+    await submission!.fulfill({
+      json: {
+        authority: "native", revision: 1, paused: null, items: [],
+        accepted: { id, status: "sent", turnId: turn.id },
+      },
+    });
+    await expect(input).toHaveText("");
+    await expect(echo.getByText(text, { exact: true })).toBeInViewport();
+  });
+}
+
+test("keeps a steering update with the side chat and blocks replay after an unknown outcome", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { fixture, turn } = await runningSteerFixture(page);
+  let mutation: Route | undefined;
+  let writes = 0;
+  await page.route("**/api/session/followups/submit", (route) => {
+    mutation = route;
+    writes++;
+  });
+  await openSteerFixture(page);
+  const mainInput = editor(page);
+  await mainInput.fill("主会话的草稿");
+  await composerAction(page, "当前会话的更多操作");
+  await page.getByRole("menuitem", { name: "侧边聊天", exact: true }).click();
+  const side = page.getByRole("region", { name: "侧边聊天", exact: true });
+  await expect(side).toBeVisible();
+  const sideTurn = { ...turn, id: "side-active-turn", items: [] };
+  const earlier = Array.from({ length: 16 }, (_, index) => ({
+    method: "item/completed",
+    params: {
+      threadId: "ux-side",
+      turnId: `old-side-turn-${index}`,
+      item: {
+        type: "agentMessage", id: `old-side-output-${index}`,
+        text: `侧边历史 ${index + 1}\n\n${"这是侧边会话的阅读记录。".repeat(30)}`,
+      },
+    },
+  }));
+  Object.assign(fixture.threads.find((thread) => thread.id === "ux-side")!, {
+    status: { type: "active", activeFlags: [] }, turns: [sideTurn],
+  });
+  await push(page, [
+    ...earlier,
+    { method: "thread/status/changed", params: {
+      threadId: "ux-side", status: { type: "active", activeFlags: [] },
+    } },
+    { method: "turn/started", params: { threadId: "ux-side", turn: sideTurn } },
+  ]);
+  const input = side.getByRole("textbox", { name: "侧边聊天输入" });
+  const text = "只引导侧边会话";
+  await input.fill(text);
+  const submit = side.getByRole("button", { name: "排队侧边消息", exact: true });
+  await expect(submit).toBeEnabled();
+  const viewport = side.locator(".codex-transcript-scroll-area [data-slot='scroll-area-viewport']");
+  await expect(side.getByText("侧边历史 16", { exact: true })).toBeInViewport();
+  await viewport.evaluate((node) => {
+    node.dispatchEvent(new WheelEvent("wheel", { deltaY: -500, bubbles: true }));
+    node.scrollTop = 0;
+  });
+  await expect(side.getByText("侧边历史 1", { exact: true })).toBeInViewport();
+  const mainViewport = page.locator("[data-codex-transcript-shell='ux-0'] [data-slot='scroll-area-viewport']");
+  const mainScrollTop = await mainViewport.evaluate((node) => node.scrollTop);
+  const draft = await holdComposerDraftFlush(page, "ux-side");
+  await input.press("Control+Shift+Enter");
+  await expect.poll(draft.started).toBe(true);
+  await expect(side.locator(`[data-steering-turn="${sideTurn.id}"]`)
+    .getByText(text, { exact: true })).toBeInViewport({ ratio: 0.9, timeout: 2500 });
+  expect(await mainViewport.evaluate((node) => node.scrollTop)).toBe(mainScrollTop);
+  expect(mutation).toBeUndefined();
+  await draft.release();
+  await expect.poll(() => !!mutation).toBe(true);
+  const { id, mode, threadId, expectedTurnId } = mutation!.request().postDataJSON();
+  expect({ mode, threadId, expectedTurnId }).toEqual({
+    mode: "steer", threadId: "ux-side", expectedTurnId: sideTurn.id,
+  });
+  const echo = side.locator(`.codex-transcript-surface [data-delivery-echo="${id}"]`);
+  await expect(echo.getByText(text, { exact: true })).toBeVisible();
+  await expect(page.locator(".codex-transcript-surface").getByText(text, { exact: true })).toHaveCount(1);
+  await mutation!.fulfill({
+    status: 409,
+    json: { error: "引导结果待核对", deliveryStage: "outcome-unknown" },
+  });
+  await expect(echo.getByRole("status")).toHaveText("引导结果待确认");
+  await expect(input).toHaveValue(text);
+  await expect(mainInput).toHaveText("主会话的草稿");
+  await expect(submit).toBeDisabled();
+  await input.press("Control+Shift+Enter");
+  await expect(echo).toHaveCount(1);
+  expect(writes).toBe(1);
 });
 
 for (const width of [375, 1440])

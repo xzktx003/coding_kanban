@@ -6,6 +6,10 @@ import {
 } from "@session/services/codexTranscriptMemoryBudget";
 import { recordTranscriptTraffic } from "@session/services/sessionMemoryPressure";
 import { withoutToolTranscriptEvent } from "@session/services/codexTranscriptVisibility";
+import {
+  agentMessageBodyPriority,
+  agentMessageWithPartialText,
+} from "@session/utils/agentMessageBody";
 
 type DeltaMethod =
   | "item/agentMessage/delta"
@@ -193,6 +197,43 @@ const replaceAgentStreamWithCompleted = (
   const incomingKey = keyOfItemEvent(incoming);
   if (!incomingKey) return [...events, incoming];
 
+  const item = incoming.params.item;
+  const priority = agentMessageBodyPriority(item);
+  if (priority < 2) {
+    const previousIndex = lastEventIndex(
+      events,
+      (event) =>
+        isAgentMessageCompleted(event) && keyOfItemEvent(event) === incomingKey,
+    );
+    const previous = events[previousIndex];
+    if (
+      previous?.method === "item/completed" &&
+      agentMessageBodyPriority(previous.params.item) >= priority
+    )
+      return events;
+    // A turn may already have released the stream into a compacted delta.
+    if (priority === 0 && item.type === "agentMessage") {
+      const deltaIndex = lastEventIndex(
+        events,
+        (event) =>
+          event.method === "item/agentMessage/delta" &&
+          keyOfItemEvent(event) === incomingKey,
+      );
+      const partial = events[deltaIndex];
+      if (
+        partial?.method === "item/agentMessage/delta" &&
+        /\S/.test(partial.params.delta)
+      )
+        incoming = {
+          ...incoming,
+          params: {
+            ...incoming.params,
+            item: agentMessageWithPartialText(item, partial.params.delta),
+          },
+        };
+    }
+  }
+
   let inserted = false;
   const next: ServerNotification[] = [];
   for (const event of events) {
@@ -245,12 +286,15 @@ const hasCompletedItemNotification = (
   events: ServerNotification[],
   threadId: string,
   turnId: string,
-  itemId: string,
+  item: ThreadItem,
 ): boolean => {
-  const key = itemEventKey(threadId, turnId, itemId);
+  const key = itemEventKey(threadId, turnId, item.id);
+  const priority = agentMessageBodyPriority(item);
   return events.some(
     (event) =>
-      keyOfItemEvent(event) === key && event.method === "item/completed",
+      event.method === "item/completed" &&
+      keyOfItemEvent(event) === key &&
+      agentMessageBodyPriority(event.params.item) >= priority,
   );
 };
 
@@ -263,7 +307,7 @@ const shouldMaterializeTurnItem = (
   if (item.type === "userMessage") {
     return !hasLifecycleItemNotification(events, threadId, turnId, item.id);
   }
-  return !hasCompletedItemNotification(events, threadId, turnId, item.id);
+  return !hasCompletedItemNotification(events, threadId, turnId, item);
 };
 
 const itemCompletedFromTurn = (

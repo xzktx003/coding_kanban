@@ -1,9 +1,21 @@
 .session-mode .codex-thread-workflows {
+  --codex-search-header-height: 42px;
   flex: none;
   position: relative;
   z-index: 4;
   color: var(--vscode-descriptionForeground, var(--muted-foreground));
   font-size: 12px;
+}
+.session-mode .codex-thread-workflows:has(> .codex-thread-search) {
+  display: flex;
+  flex-direction: column;
+  max-height: clamp(var(--codex-search-header-height), 50%, 420px);
+}
+.session-mode
+  .codex-thread-workflows:has(> .codex-thread-search)
+  > .codex-thread-edit-recovery {
+  min-height: 0;
+  overflow: auto;
 }
 .session-mode .codex-thread-workflow-actions {
   display: flex;
@@ -36,7 +48,9 @@
   outline: 2px solid var(--vscode-focusBorder, var(--ring));
   outline-offset: 1px;
 }
-.session-mode .codex-thread-workflows button:disabled {
+.session-mode
+  .codex-thread-workflows
+  button:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.4;
   cursor: default;
 }
@@ -50,18 +64,30 @@
   box-shadow: 0 4px 12px #0002;
   border-radius: 8px;
   padding: 6px;
+}
+.session-mode .codex-thread-user-navigation {
   max-height: min(50vh, 420px);
   overflow: auto;
 }
 .session-mode .codex-thread-search {
   /* Reserve space only while open so native top-aligned first matches remain visible. */
   position: relative;
+  display: flex;
+  flex-direction: column;
   top: auto;
   inset-inline: auto;
   margin-inline: 8px;
+  min-height: var(--codex-search-header-height);
+  overflow: hidden;
+}
+.session-mode .codex-thread-search-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 .session-mode .codex-thread-search-input {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 6px;
 }
@@ -83,14 +109,19 @@
   box-shadow: inset 0 0 0 1px var(--vscode-focusBorder, var(--ring));
   border-radius: 5px;
 }
-.session-mode .codex-thread-search-input [role="status"] {
+.session-mode .codex-thread-search-count {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .session-mode .codex-thread-search-results {
   margin-top: 5px;
 }
-.session-mode .codex-thread-search-results > button,
+.session-mode .codex-thread-search-results > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.session-mode .codex-thread-search-results button,
 .session-mode .codex-thread-user-navigation > button {
   display: block;
   width: 100%;
@@ -100,10 +131,7 @@
   color: var(--vscode-foreground, var(--foreground));
   overflow-wrap: anywhere;
 }
-.session-mode
-  .codex-thread-search-results
-  > button
-  > .codex-thread-match-speaker,
+.session-mode .codex-thread-search-results .codex-thread-match-speaker,
 .session-mode .codex-thread-user-navigation > button > span {
   color: var(--vscode-descriptionForeground, var(--muted-foreground));
   display: inline-block;
@@ -115,7 +143,7 @@
   background: var(--vscode-editor-findMatchHighlightBackground, #e2b93b55);
   border-radius: 2px;
 }
-.session-mode .codex-thread-search-results > button.selected {
+.session-mode .codex-thread-search-results button[aria-current="true"] {
   background: var(--codex-native-control-hover, rgba(128, 128, 128, 0.13));
 }
 .session-mode .codex-thread-history-scope {
@@ -408,6 +436,9 @@
   }
 }
 @media (pointer: coarse), (hover: none) {
+  .session-mode .codex-thread-workflows {
+    --codex-search-header-height: 58px;
+  }
   .session-mode .codex-thread-workflow-actions button,
   .session-mode .codex-thread-search-input button {
     width: 44px;
@@ -415,16 +446,31 @@
   }
   .session-mode .codex-thread-search-input {
     gap: 3px;
-    flex-wrap: wrap;
   }
   .session-mode .codex-thread-search-input input {
-    min-width: 100px;
+    font-size: 16px;
   }
-  .session-mode .codex-thread-search-results > button,
+  .session-mode .codex-thread-search-results button,
   .session-mode .codex-thread-user-navigation > button {
     min-height: 44px;
   }
   .session-mode .codex-thread-user-rail {
+    display: none;
+  }
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .session-mode.session-keyboard-open
+    .session-agent-view:has(.codex-thread-search:not([hidden] *, [inert] *))
+    .session-agent-composer:not(:focus-within) {
+    display: none;
+  }
+}
+@media (max-height: 480px) and (max-width: 767px),
+  (max-height: 480px) and (pointer: coarse) {
+  .session-mode
+    .session-agent-view:has(.codex-thread-search:not([hidden] *, [inert] *))
+    .session-agent-composer:not(:focus-within) {
     display: none;
   }
 }

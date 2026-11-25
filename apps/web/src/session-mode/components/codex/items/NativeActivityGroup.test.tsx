@@ -95,6 +95,14 @@ const terminal = {
     turn: { id: "turn", status: "completed", items: [], error: null },
   },
 };
+const runningTurn = {
+  ...terminal,
+  method: "turn/started",
+  params: {
+    ...terminal.params,
+    turn: { ...terminal.params.turn, status: "inProgress" },
+  },
+};
 
 it("completed dynamic summaries use native localized descriptions rather than raw identifiers", () => {
   const value = group([
@@ -296,7 +304,7 @@ it("uses the original skill and canonical knowledge glyphs rather than the ordin
     { timeout: 1500 },
   );
 });
-it("manual expansion persists from active through thinking and completed states and across remount", async () => {
+it("manual expansion persists through an idle tool gap and across remount", () => {
   const cache = new Map<string, unknown>();
   const initial = group([
     command("read", "completed", "read"),
@@ -309,13 +317,7 @@ it("manual expansion persists from active through thinking and completed states 
   );
   fireEvent.click(screen.getByRole("button", { expanded: false }));
   const thinking = group([
-    {
-      method: "turn/started",
-      params: {
-        threadId: "owner",
-        turn: { id: "turn", status: "inProgress", items: [] },
-      },
-    },
+    runningTurn,
     command("read", "completed", "read"),
     command("cmd"),
   ]);
@@ -325,11 +327,7 @@ it("manual expansion persists from active through thinking and completed states 
     </RowStateContext.Provider>,
   );
   expect(
-    await screen.findByRole(
-      "button",
-      { name: "正在思考", expanded: true },
-      { timeout: 2000 },
-    ),
+    screen.getByRole("button", { name: "正在运行 cmd", expanded: true }),
   ).toBeTruthy();
   const completed = group([
     command("read", "completed", "read"),
@@ -348,7 +346,7 @@ it("manual expansion persists from active through thinking and completed states 
     }),
   ).toBeTruthy();
 });
-it("keeps a live caption for the native one-second dwell, but completes immediately", () => {
+it("defers a new live caption until the active sweep ends and settles immediately", () => {
   vi.useFakeTimers();
   try {
     const initial = group([command("first", "inProgress"), mcp("lookup")]);
@@ -360,11 +358,11 @@ it("keeps a live caption for the native one-second dwell, but completes immediat
       command("next", "inProgress"),
     ]);
     view.rerender(<NativeActivityGroup group={next} />);
-    expect(screen.getByRole("button", { name: "正在运行命令 first" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "正在运行 first" })).toBeTruthy();
     act(() => vi.advanceTimersByTime(749));
-    expect(screen.getByRole("button", { name: "正在运行命令 first" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "正在运行 first" })).toBeTruthy();
     act(() => vi.advanceTimersByTime(1));
-    expect(screen.getByRole("button", { name: "正在运行命令 next" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "正在运行 next" })).toBeTruthy();
     view.rerender(
       <NativeActivityGroup
         group={group([command("first"), mcp("lookup"), command("next")])}
@@ -378,6 +376,101 @@ it("keeps a live caption for the native one-second dwell, but completes immediat
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("changes captions immediately when animation is reduced", () => {
+  const match = vi.spyOn(window, "matchMedia").mockReturnValue({
+    ...window.matchMedia("(prefers-reduced-motion: reduce)"),
+    matches: true,
+  });
+  try {
+    const view = render(
+      <NativeActivityGroup group={group([command("first", "inProgress")])} />,
+    );
+    view.rerender(
+      <NativeActivityGroup
+        group={group([
+          command("first", "inProgress"),
+          command("next", "inProgress"),
+        ])}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /正在运行.*next/ })).toBeTruthy();
+    expect(view.container.querySelector(".is-sweeping")).toBeNull();
+  } finally {
+    match.mockRestore();
+  }
+});
+
+it("uses the latest operation's animation and keeps its glyph static through the gap", () => {
+  vi.useFakeTimers();
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  try {
+    const first = command("check", "inProgress");
+    const second = command("files", "inProgress", "listFiles");
+    const view = render(
+      <NativeActivityGroup group={group([runningTurn, first])} />,
+    );
+    const playing = () =>
+      view.container.querySelector(
+        "[data-activity-motion][data-playing='true']",
+      );
+    expect(playing()?.getAttribute("data-activity-motion")).toBe("command");
+    act(() => vi.advanceTimersByTime(1250));
+    view.rerender(
+      <NativeActivityGroup group={group([runningTurn, first, second])} />,
+    );
+    expect(playing()?.getAttribute("data-activity-motion")).toBe("search");
+    view.rerender(
+      <NativeActivityGroup
+        group={group([
+          runningTurn,
+          command("check"),
+          command("files", "completed", "listFiles"),
+        ])}
+      />,
+    );
+    expect(playing()).toBeNull();
+    expect(
+      view.container.querySelector("[data-activity-motion='search']"),
+    ).toBeTruthy();
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    focus.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("delays the group fallback if an active tool label was never shown", () => {
+  vi.useFakeTimers();
+  try {
+    const view = render(
+      <NativeActivityGroup group={group([runningTurn, command("done")])} />,
+    );
+    const caption = () =>
+      view.container.querySelector(".codex-command-summary-label");
+    expect(caption()?.textContent ?? "").toBe("");
+    expect(screen.getByRole("button", { name: "活动" })).toBeTruthy();
+    act(() => vi.advanceTimersByTime(999));
+    expect(caption()?.textContent ?? "").toBe("");
+    act(() => vi.advanceTimersByTime(1));
+    expect(caption()?.textContent).toContain("正在思考");
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("releases the waiting-for-answer caption once its request goes away", () => {
+  const active = group([runningTurn, command("cmd", "inProgress")]);
+  const gap = group([runningTurn, command("cmd")]);
+  const view = render(<NativeActivityGroup group={active} />);
+  view.rerender(<NativeActivityGroup group={gap} blocked="answer" />);
+  expect(screen.getByRole("button", { name: "正在等待你的回答" })).toBeTruthy();
+  view.rerender(<NativeActivityGroup group={gap} />);
+  expect(screen.getByRole("button", { name: "正在运行 cmd" })).toBeTruthy();
 });
 it("preserves a group's reading offset through background updates and virtual remount", () => {
   const cache = new Map<string, unknown>();

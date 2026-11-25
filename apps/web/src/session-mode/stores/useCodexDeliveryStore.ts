@@ -91,7 +91,11 @@ export function reconcileDeliveryEchoes(
       // Official queue acceptance does not prove execution. Once a pending
       // entry leaves that queue, native events/history own its visible message;
       // metadata receipts must not manufacture an empty or cancelled echo.
-      if (message.receiptOnly || (message.authority === "native" && message.nativeQueuedSubmissionId)) {
+      if (
+        message.receiptOnly ||
+        (message.authority === "native" && message.nativeQueuedSubmissionId) ||
+        (message.mode === "steer" && message.status === "sent")
+      ) {
         if (entries[id]) {
           if (!changed) entries = { ...entries };
           delete entries[id];

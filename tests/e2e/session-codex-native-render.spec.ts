@@ -661,7 +661,15 @@ for (const width of [1440, 390])
         ).toHaveCount(0);
         // The short patch remains available to preview and copy; the long patch
         // remains metadata-only until the explicit owner source read below.
+        const expectedSource = {
+          root: fixture.threads[0].cwd,
+          path: changes[1].path,
+        };
         const sourceReads: Array<{ root: string; path: string }> = [];
+        await page.route("**/api/session/workspace-files/resolve", async (route) => {
+          expect(route.request().postDataJSON()).toEqual(expectedSource);
+          await route.fulfill({ json: expectedSource });
+        });
         await page.route(
           "**/api/session/workspace-files/read",
           async (route) => {
@@ -685,12 +693,7 @@ for (const width of [1440, 390])
           .poll(() => [
             ...new Set(sourceReads.map((value) => JSON.stringify(value))),
           ])
-          .toEqual([
-            JSON.stringify({
-              root: "/fixture/项目/very-long-project-path-for-ui-regression",
-              path: changes[1].path,
-            }),
-          ]);
+          .toEqual([JSON.stringify(expectedSource)]);
         const selected = await page.evaluate(async () => {
           const path = "/src/session-mode/stores/useEditorStore.ts";
           const { useEditorStore } = await import(

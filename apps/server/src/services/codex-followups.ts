@@ -30,9 +30,26 @@ const conflict = (message: string): never => {
   throw Object.assign(new Error(message), { statusCode: 409 });
 };
 
+type ReviewOperation = { id: string; namespace?: string };
+type StoredReview = {
+  operationId: string;
+  threadId: string;
+  namespace?: string;
+  fingerprint: string;
+  status: "unknown" | "accepted" | "rejected";
+  reviewThreadId?: string;
+  turnId?: string;
+  startedAt?: number;
+};
+type ReviewStartResult = {
+  reviewThreadId: string;
+  turn: { id: string; startedAt?: number };
+};
+
 /** One gateway owns dispatch; browser replicas never execute the persisted outbox. */
 export class CodexFollowups {
   private state: Record<string, FollowupThread> = {};
+  private reviews = new Map<string, StoredReview>();
   private loaded = false;
   private serial: Promise<unknown> = Promise.resolve();
   private statuses: Record<string, string> = {};
@@ -118,6 +135,25 @@ export class CodexFollowups {
               thread.revision++;
             }
         }
+        const reviews = saved.reviews ?? [];
+        if (
+          !Array.isArray(reviews) ||
+          reviews.some((row) =>
+            !row ||
+            typeof row.operationId !== "string" ||
+            typeof row.threadId !== "string" ||
+            typeof row.fingerprint !== "string" ||
+            !["unknown", "accepted", "rejected"].includes(row.status) ||
+            (row.status === "accepted" &&
+              (typeof row.reviewThreadId !== "string" || typeof row.turnId !== "string")),
+          )
+        )
+          throw new Error("审查回执记录损坏");
+        const byOperation = new Map<string, StoredReview>(
+          reviews.map((row: StoredReview) => [row.operationId, row]),
+        );
+        if (byOperation.size !== reviews.length) throw new Error("审查回执标识重复");
+        this.reviews = byOperation;
         this.state = saved.threads;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -129,18 +165,26 @@ export class CodexFollowups {
   }
   private async save() {
     if (this.file)
-      await writeDurableJson(this.file, { version: 1, threads: this.state });
+      await writeDurableJson(this.file, {
+        version: 1,
+        threads: this.state,
+        ...(this.reviews.size ? { reviews: [...this.reviews.values()] } : {}),
+      });
   }
   private snapshot(id: string) {
     return structuredClone(this.thread(id));
   }
-  private async transaction(work: () => void) {
+  private async transaction(work: () => void, review?: StoredReview) {
     const before = structuredClone(this.state);
+    const oldReview = review && this.reviews.get(review.operationId);
     try {
       work();
+      if (review) this.reviews.set(review.operationId, review);
       await this.save();
     } catch (error) {
       this.state = before;
+      if (oldReview) this.reviews.set(oldReview.operationId, oldReview);
+      else if (review) this.reviews.delete(review.operationId);
       throw error;
     }
   }
@@ -166,8 +210,25 @@ export class CodexFollowups {
     id: string,
     delivery: "inline" | "detached",
     target: Record<string, unknown>,
+    operation?: ReviewOperation,
   ) {
     return this.run(async () => {
+      if (operation?.namespace && !this.file)
+        conflict("审查服务缺少持久记录，请确认运行配置后重试");
+      const fingerprint = createHash("sha256")
+        .update(JSON.stringify([id, delivery, Object.entries(target).sort(([a], [b]) => a.localeCompare(b))]))
+        .digest("hex");
+      const stored = operation && this.exactReview(id, operation);
+      if (stored) {
+        if (stored.fingerprint !== fingerprint)
+          conflict("同一操作标识不能用于不同的审查请求");
+        return this.reviewResult(stored);
+      }
+      if ([...this.reviews.values()].some((row) =>
+        row.threadId === id && row.status === "unknown" &&
+        (!operation || row.namespace === operation.namespace),
+      ))
+        conflict("已有审查结果待核对，请先查看原审查回执");
       const thread = this.thread(id);
       if (delivery === "inline") {
         const status = await this.runtime.statuses([id]);
@@ -177,47 +238,108 @@ export class CodexFollowups {
         )
           conflict("请等待当前任务结束并暂停队列，或选择独立审查");
       }
-      let result: any;
+      const receipt: StoredReview | undefined = operation && {
+        operationId: operation.id, namespace: operation.namespace, threadId: id,
+        fingerprint, status: "unknown",
+      };
+      // Persist before any native call. A lost reply or gateway process never
+      // allows a second review to be launched for the same intent.
+      if (receipt) await this.transaction(() => {}, receipt);
       try {
-        result = await this.runtime.call("review/start", {
-          threadId: id,
-          delivery,
-          target,
-        });
+        const result = await this.startReview(id, delivery, target);
+        const { reviewThreadId, turn: { id: turnId, startedAt } } = result;
+        const accepted: StoredReview | undefined = receipt && {
+          ...receipt,
+          status: "accepted",
+          reviewThreadId,
+          turnId,
+          ...(typeof startedAt === "number" && Number.isFinite(startedAt) ? { startedAt } : {}),
+        };
+        await this.transaction(() => {
+          const targetThread = this.thread(reviewThreadId);
+          targetThread.awaitingTurnId = turnId;
+          targetThread.review = { turnId, status: "inProgress" };
+          targetThread.revision++;
+        }, accepted);
+        this.activeTurns[reviewThreadId] = turnId;
+        this.statuses[reviewThreadId] = "active";
+        return accepted ? this.reviewResult(accepted) : result;
       } catch (error) {
-        // Current Codex paginated history rejects detached review before starting it.
-        if (
-          delivery !== "detached" ||
-          !(error instanceof FollowupRejected) ||
-          !error.message.includes(
-            "paginated threads do not support detached review",
-          )
-        )
-          throw error;
-        const fork = await this.runtime.call("thread/fork", { threadId: id });
-        if (typeof fork?.thread?.id !== "string" || fork.thread.id === id)
-          throw new Error("服务未返回独立审查会话");
-        result = await this.runtime.call("review/start", {
-          threadId: fork.thread.id,
-          delivery: "inline",
-          target,
-        });
+        if (!receipt) throw error;
+        if (error instanceof FollowupRejected) {
+          const rejected = { ...receipt, status: "rejected" as const };
+          await this.transaction(() => {}, rejected);
+          return { ...this.reviewResult(rejected), error: error.message };
+        }
+        return this.reviewResult(receipt);
       }
-      if (
-        typeof result?.reviewThreadId !== "string" ||
-        typeof result?.turn?.id !== "string"
-      )
-        throw new Error("审查启动结果尚未确认，请先查看会话");
-      const targetThread = this.thread(result.reviewThreadId);
-      await this.transaction(() => {
-        targetThread.awaitingTurnId = result.turn.id;
-        targetThread.review = { turnId: result.turn.id, status: "inProgress" };
-        targetThread.revision++;
-      });
-      this.activeTurns[result.reviewThreadId] = result.turn.id;
-      this.statuses[result.reviewThreadId] = "active";
-      return result;
     });
+  }
+
+  private async startReview(
+    id: string,
+    delivery: "inline" | "detached",
+    target: Record<string, unknown>,
+  ): Promise<ReviewStartResult> {
+    let result: any;
+    try {
+      result = await this.runtime.call("review/start", { threadId: id, delivery, target });
+    } catch (error) {
+      // Current Codex paginated history rejects detached review before starting it.
+      if (
+        delivery !== "detached" ||
+        !(error instanceof FollowupRejected) ||
+        !error.message.includes("paginated threads do not support detached review")
+      )
+        throw error;
+      const fork = await this.runtime.call("thread/fork", { threadId: id });
+      if (typeof fork?.thread?.id !== "string" || !fork.thread.id || fork.thread.id === id)
+        throw new Error("服务未返回独立审查会话");
+      result = await this.runtime.call("review/start", {
+        threadId: fork.thread.id, delivery: "inline", target,
+      });
+      if (result?.reviewThreadId !== fork.thread.id)
+        throw new Error("审查启动结果尚未确认，请先查看会话");
+    }
+    if (
+      typeof result?.reviewThreadId !== "string" || !result.reviewThreadId ||
+      typeof result?.turn?.id !== "string" || !result.turn.id ||
+      (delivery === "inline") !== (result.reviewThreadId === id)
+    )
+      throw new Error("审查启动结果尚未确认，请先查看会话");
+    return result;
+  }
+
+  private exactReview(threadId: string, operation: ReviewOperation) {
+    const receipt = this.reviews.get(operation.id);
+    if (receipt && (receipt.threadId !== threadId || receipt.namespace !== operation.namespace))
+      conflict("此审查回执属于其他会话或运行范围");
+    return receipt;
+  }
+
+  private reviewResult(receipt: StoredReview) {
+    const { operationId, threadId, status, reviewThreadId, turnId, startedAt } = receipt;
+    const review = reviewThreadId ? this.state[reviewThreadId]?.review : undefined;
+    return {
+      operationId, threadId, status,
+      ...(reviewThreadId && turnId ? {
+        reviewThreadId,
+        turn: {
+          id: turnId,
+          status: review?.turnId === turnId ? review.status : "inProgress",
+          items: [],
+          ...(startedAt !== undefined ? { startedAt } : {}),
+          ...(review?.turnId === turnId && review.durationMs != null ? { durationMs: review.durationMs } : {}),
+        },
+      } : {}),
+    };
+  }
+
+  async reviewReceipt(threadId: string, operation: ReviewOperation) {
+    await this.serial;
+    await this.load();
+    const receipt = this.exactReview(threadId, operation);
+    return receipt ? this.reviewResult(receipt) : null;
   }
   get(id: string) {
     return this.run(async () => this.snapshot(id));

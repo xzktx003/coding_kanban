@@ -27,6 +27,12 @@ import {
   useCodexDeliveryStore,
   uncertainDeliveryReason,
 } from "../stores/useCodexDeliveryStore";
+import {
+  beginSteeringEcho,
+  bindSteeringEcho,
+  settleSteeringEcho,
+  useCodexSteeringStore,
+} from "../stores/useCodexSteeringStore";
 import type {
   FollowupAction,
   FollowupMode,
@@ -138,6 +144,18 @@ function accept(id: string, data: FollowupThread) {
   const current = useFollowupStore.getState().threads[id];
   const currentRevision = current?.revision ?? -1;
   if (currentRevision > data.revision) return data;
+  // A later queue read may confirm a direct steer whose original response
+  // was lost. Only settle existing echoes with the same client and turn.
+  for (const echo of useCodexSteeringStore.getState().echoes) {
+    if (echo.threadId !== id || echo.status !== "uncertain" || !echo.clientId)
+      continue;
+    const receipt = data.items.find((item) =>
+      item.status === "sent" &&
+      item.turnId === echo.turnId &&
+      (item.nativeClientUserMessageId ?? item.id) === echo.clientId,
+    );
+    if (receipt) settleSteeringEcho(echo, "sent");
+  }
   const unchanged =
     currentRevision === data.revision && sameJson(current, data);
   reconcileReview(id, data);
@@ -192,6 +210,19 @@ export async function submissionId(
   const { expectedScope: _scope, ...content } = data;
   return stableSubmissionId(owner, revision, content);
 }
+
+function assertNoUncertainDelivery(threadId: string) {
+  if (
+    Object.values(useCodexDeliveryStore.getState().entries).some(
+      (entry) => entry.threadId === threadId && entry.status === "uncertain",
+    ) ||
+    useFollowupStore.getState().threads[threadId]?.items.some(
+      (item) => item.status === "uncertain",
+    )
+  )
+    throw new MutationNotStartedError(uncertainDeliveryReason);
+}
+
 export const followupService = {
   refreshAfterUnarchive(id: string) {
     const pending = pendingQueueReads.get(id);
@@ -289,14 +320,18 @@ export const followupService = {
     parameters?: Record<string, unknown>,
     contexts?: ComposerContext[],
     mentions?: AgentMention[],
-    settingsCapture?: ReturnType<typeof captureThreadModelSelection>,
+    preparation?: {
+      settingsCapture?: ReturnType<typeof captureThreadModelSelection>;
+      verifyDraft?: () => Promise<void>;
+      onSteeringEcho?: () => void;
+    },
   ) {
     const operationScope = captureCodexOperationScope();
     if (isFollowupThreadArchived(threadId))
       throw new MutationNotStartedError("会话已归档，恢复后可继续发送。草稿已保留。");
     // Explicit child-native/retry parameters are already captured by their owner.
     // Only ordinary preference-based submissions participate in this local gate.
-    const captured = settingsCapture ??
+    const captured = preparation?.settingsCapture ??
       (parameters === undefined ? captureThreadModelSelection(threadId) : undefined);
     if (captured?.pendingProviderChange && mode !== "steer")
       throw new MutationNotStartedError(
@@ -304,74 +339,86 @@ export const followupService = {
       );
     const capturedParameters = structuredClone(parameters ??
       followupParameters(threadId, captured!.settings));
-    if (captured) {
-      try {
-        await flushThreadModelSettings(threadId, captured);
-      } catch (error) {
-        throw new MutationNotStartedError(error instanceof Error ? error.message : String(error));
-      }
-    }
-    const input = codexThreadInputState(threadId);
-    if (input.kind === "child" || input.needsVerification)
-      await subagentService.inspectIdentity(threadId);
-    assertCodexThreadInput(threadId);
-    const data = {
-      ...(mode === "queue" &&
-      codexRuntimeState(useCodexStore.getState(), threadId).failed
-        ? { recoverAfterError: true }
-        : {}),
-      threadId,
-      text,
-      images: [...images],
-      mode,
-      parameters: capturedParameters,
-      ...(expectedTurnId ? { expectedTurnId } : {}),
-      ...(contexts?.length ? { contexts: structuredClone(contexts) } : {}),
-      ...(mentions?.length ? { mentions: structuredClone(mentions) } : {}),
-    };
-    const id = await submissionId(owner, revision, data);
-    // The server fingerprints the actual request. Canonical IDs must also send
-    // canonical object order, while old retry IDs keep their original payload.
-    const submittedData = id.startsWith("draft3_")
-      ? canonicalSubmissionData(data)
-      : data;
-    if (
-      Object.values(useCodexDeliveryStore.getState().entries).some(
-        (e) => e.threadId === threadId && e.status === "uncertain",
-      ) ||
-      useFollowupStore
-        .getState()
-        .threads[threadId]?.items.some((item) => item.status === "uncertain")
-    )
-      throw new MutationNotStartedError(uncertainDeliveryReason);
-    await assertCodexSendAccess(threadId);
-    assertCodexThreadInput(threadId);
-    if (captured) {
-      try {
-        assertThreadModelSelectionCurrent(captured);
-      } catch (error) {
-        throw new MutationNotStartedError(error instanceof Error ? error.message : String(error));
-      }
-    }
-    if (!isCodexOperationScopeCurrent(operationScope))
-      throw new MutationNotStartedError("连接目标已切换，消息尚未发送，草稿已保留");
-    const nativeContext = await readNativeOperationContext();
-    if (typeof nativeContext.scopeToken !== "string" || !nativeContext.scopeToken || !isCodexOperationScopeCurrent(operationScope))
-      throw new MutationNotStartedError("运行服务范围尚未确认，消息未发送，草稿已保留");
+    const steeringTurnId = mode === "steer" ? expectedTurnId : undefined;
+    if (steeringTurnId) assertNoUncertainDelivery(threadId);
+    const submittedImages = [...images];
+    const submittedContexts = contexts?.length ? structuredClone(contexts) : undefined;
+    const steering = steeringTurnId
+      ? beginSteeringEcho(
+          { threadId, text, images: submittedImages, contexts: submittedContexts },
+          steeringTurnId,
+        )
+      : undefined;
+    let dispatchedId: string | undefined;
+    let rejectedSteer = false;
     try {
+      if (steering) preparation?.onSteeringEcho?.();
+      if (captured) {
+        try {
+          await flushThreadModelSettings(threadId, captured);
+        } catch (error) {
+          throw new MutationNotStartedError(error instanceof Error ? error.message : String(error));
+        }
+      }
+      if (preparation?.verifyDraft) await preparation.verifyDraft();
+      const input = codexThreadInputState(threadId);
+      if (input.kind === "child" || input.needsVerification)
+        await subagentService.inspectIdentity(threadId);
+      assertCodexThreadInput(threadId);
+      const data = {
+        ...(mode === "queue" &&
+        codexRuntimeState(useCodexStore.getState(), threadId).failed
+          ? { recoverAfterError: true }
+          : {}),
+        threadId,
+        text,
+        images: submittedImages,
+        mode,
+        parameters: capturedParameters,
+        ...(expectedTurnId ? { expectedTurnId } : {}),
+        ...(submittedContexts ? { contexts: submittedContexts } : {}),
+        ...(mentions?.length ? { mentions: structuredClone(mentions) } : {}),
+      };
+      const id = await submissionId(owner, revision, data);
+      // The server fingerprints the actual request. Canonical IDs must also send
+      // canonical object order, while old retry IDs keep their original payload.
+      const submittedData = id.startsWith("draft3_")
+        ? canonicalSubmissionData(data)
+        : data;
+      assertNoUncertainDelivery(threadId);
+      if (!isCodexOperationScopeCurrent(operationScope))
+        throw new MutationNotStartedError("连接目标已切换，消息尚未发送，草稿已保留");
+
+      await assertCodexSendAccess(threadId);
+      assertCodexThreadInput(threadId);
+      if (captured) {
+        try {
+          assertThreadModelSelectionCurrent(captured);
+        } catch (error) {
+          throw new MutationNotStartedError(error instanceof Error ? error.message : String(error));
+        }
+      }
+      if (!isCodexOperationScopeCurrent(operationScope))
+        throw new MutationNotStartedError("连接目标已切换，消息尚未发送，草稿已保留");
+      const nativeContext = await readNativeOperationContext();
+      if (typeof nativeContext.scopeToken !== "string" || !nativeContext.scopeToken || !isCodexOperationScopeCurrent(operationScope))
+        throw new MutationNotStartedError("运行服务范围尚未确认，消息未发送，草稿已保留");
       let result: FollowupThread;
       try {
         // A completed native turn does not guarantee its HTTP acknowledgement
         // arrived. Bound the wait before accepting, so a late POST stays inert.
         const response = await readWithDeadline(
-            (signal) =>
-              postJsonWithOptions<FollowupThread>(
-                "/followups/submit",
-                { ...submittedData, id, expectedScope: nativeContext.scopeToken },
-                { suppressToast: true, signal },
-              ),
-            15_000,
-          );
+          (signal) => {
+            bindSteeringEcho(steering, id);
+            dispatchedId = id;
+            return postJsonWithOptions<FollowupThread>(
+              "/followups/submit",
+              { ...submittedData, id, expectedScope: nativeContext.scopeToken },
+              { suppressToast: true, signal },
+            );
+          },
+          15_000,
+        );
         if (!isCodexOperationScopeCurrent(operationScope))
           throw new Error("连接目标已切换，请核对原会话中的送达结果；草稿已保留");
         result = accept(threadId, response);
@@ -406,44 +453,67 @@ export const followupService = {
       const item = result.items.find((m) => m.id === id || m.nativeClientUserMessageId === id);
       const accepted = result.accepted?.id === id ? result.accepted : undefined;
       if (!item && !accepted) throw new Error("消息提交回执不完整");
-      const status = item?.status ?? accepted?.status;
-      if (status === "failed" || status === "uncertain")
+      const receipt = steeringTurnId ? accepted ?? item : item ?? accepted;
+      const status = receipt?.status;
+      if (status === "failed" || status === "uncertain") {
+        rejectedSteer = status === "failed";
         throw new Error(
           (item?.error ?? "消息未确认送达") + "；内容已保留，请在队列中处理",
         );
-      // The message enters the transcript only after the server receipt confirms
-      // it was accepted. During the occupancy check + submit the draft stays in
-      // the input (send button shows its own spinner), so no duplicate "正在提交"
-      // echo appears alongside the still-checking state.
-      beginDeliveryEcho({ ...submittedData, id });
-      reconcileDeliveryEchoes(threadId, result);
-      if (useCodexStore.getState().currentThreadId === threadId)
-        window.dispatchEvent(
-          new CustomEvent("session-message-submitted", { detail: { threadId } }),
-        );
+      }
+      if (steeringTurnId) {
+        const sent = status === "sent" && receipt?.turnId === steeringTurnId;
+        if (result.authority === "native" && !sent)
+          throw new Error("引导回执待核对，草稿已保留");
+        settleSteeringEcho(steering, sent ? "sent" : "discard");
+      } else {
+        // Ordinary sends enter the transcript when the queue confirms acceptance.
+        beginDeliveryEcho({ ...submittedData, id });
+        reconcileDeliveryEchoes(threadId, result);
+        if (useCodexStore.getState().currentThreadId === threadId)
+          window.dispatchEvent(
+            new CustomEvent("session-message-submitted", { detail: { threadId } }),
+          );
+      }
       return result;
     } catch (error) {
-      if (isCodexOperationScopeCurrent(operationScope)) {
-        // On failure the message stays in the input draft (no transcript echo),
-        // so the user can retry. Keep a confirmed-unknown delivery tracked so a
-        // later resubmission stays blocked, but never for a receipt the server
-        // already recorded in the queue.
+      const current = isCodexOperationScopeCurrent(operationScope);
+      const rejected = rejectedSteer || isExplicitRequestRejection(error);
+      settleSteeringEcho(
+        steering,
+        !current || !dispatchedId || rejected ? "discard" : "uncertain",
+      );
+      if (current && dispatchedId) {
+        // Keep unknown delivery tracked until the existing queue or history
+        // reconciliation can confirm the result.
         const recorded = useFollowupStore
           .getState()
           .threads[threadId]?.items.some(
-            (m) => m.id === id || m.nativeClientUserMessageId === id,
+            (m) => m.id === dispatchedId || m.nativeClientUserMessageId === dispatchedId,
           );
-        if (!recorded)
-          failDeliveryEcho(threadId, id, isExplicitRequestRejection(error));
+        if (!recorded) failDeliveryEcho(threadId, dispatchedId, rejected);
       }
       throw error;
     }
   },
-  async change(threadId: string, revision: number, action: FollowupAction) {
+  async change(
+    threadId: string,
+    revision: number,
+    action: FollowupAction,
+    onSteeringEcho?: () => void,
+  ) {
     if (action.type === "resume" || action.type === "pause")
       revision = (await this.load(threadId)).revision;
+    const queue = useFollowupStore.getState().threads[threadId];
+    const steeringMessage = action.type === "steer" && queue?.revision === revision
+      ? queue.items.find((item) =>
+          item.id === action.id && item.status === "queued" && !item.receiptOnly,
+        )
+      : undefined;
     try {
-      return accept(threadId, await changeNativeQueue(threadId, revision, action));
+      return accept(threadId, await changeNativeQueue(
+        threadId, revision, action, steeringMessage, onSteeringEcho,
+      ));
     } finally {
       void this.load(threadId).catch(() => {});
     }

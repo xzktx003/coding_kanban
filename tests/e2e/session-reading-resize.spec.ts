@@ -229,22 +229,24 @@ for (const width of [1440, 390])
             .findLast((e) => new URL(e.name).pathname === path)?.name ?? path
         );
         for (const id of ["ux-0", "ux-1"])
-          useCodexStore.getState().addEvent(id, {
-            method: "item/agentMessage/delta",
-            params: {
-              threadId: id,
-              turnId: "new-resize-turn",
-              itemId: "new-resize-item",
-              delta: `${id} 新消息保持独立`,
+          useCodexStore.getState().setStreamingAgentDeltas(id, [
+            {
+              method: "item/agentMessage/delta",
+              params: {
+                threadId: id,
+                turnId: "new-resize-turn",
+                itemId: "new-resize-item",
+                delta: `${id} 新消息保持独立`,
+              },
             },
-          });
+          ]);
       });
       await expect
         .poll(async () => Math.abs((await offset()) - anchor.offset))
         .toBeLessThanOrEqual(2);
       await expect(
-        page.getByRole("button", { name: "Scroll to bottom" }).first(),
-      ).toContainText("有新消息");
+        page.getByRole("button", { name: /回到最新/ }).first(),
+      ).toHaveAccessibleName("有新消息，回到最新");
       await expect(
         surfaces.nth(1).getByText("ux-1 新消息保持独立", { exact: true }),
       ).toBeVisible();

@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeAll, beforeEach, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import { zh } from "@session/locales/zh";
@@ -8,6 +8,14 @@ import { useCodexStore } from "../stores/useCodexStore";
 import { useWorkspaceStore } from "@session/stores/useWorkspaceStore";
 import { useEditorStore } from "@session/stores/useEditorStore";
 import { CodexContentOwner } from "../presentation/ownerContext";
+import { resolveWorkspaceFileReference } from "@session/services/workspaceFiles";
+
+vi.mock("@session/services/workspaceFiles", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@session/services/workspaceFiles")
+  >()),
+  resolveWorkspaceFileReference: vi.fn(),
+}));
 
 beforeAll(async () => {
   await i18next
@@ -22,8 +30,15 @@ beforeEach(() => {
   });
   useWorkspaceStore.setState({ cwd: "/different", projects: ["/different"] });
   useEditorStore.getState().resetFiles();
+  vi.mocked(resolveWorkspaceFileReference)
+    .mockReset()
+    .mockImplementation(async (root, path) => ({ root, path }));
 });
-it("opens a literal file path in the captured command owner, without changing the selected conversation or project", () => {
+it("opens the real file using the command's original project and literal path", async () => {
+  vi.mocked(resolveWorkspaceFileReference).mockResolvedValue({
+    root: "/linked",
+    path: "/linked/100%done:a.md",
+  });
   render(
     <CommandActionItem
       action={{
@@ -38,14 +53,20 @@ it("opens a literal file path in the captured command owner, without changing th
     />,
   );
   fireEvent.click(screen.getByRole("link", { name: "100%done:a.md" }));
-  expect(useEditorStore.getState().activeFile).toBe("/old-a/100%done:a.md");
-  expect(useEditorStore.getState().roots["/old-a/100%done:a.md"]).toBe(
+  expect(resolveWorkspaceFileReference).toHaveBeenCalledWith(
     "/old-a",
+    "/old-a/100%done:a.md",
+  );
+  await waitFor(() =>
+    expect(useEditorStore.getState().activeFile).toBe("/linked/100%done:a.md"),
+  );
+  expect(useEditorStore.getState().roots["/linked/100%done:a.md"]).toBe(
+    "/linked",
   );
   expect(useWorkspaceStore.getState().cwd).toBe("/different");
   expect(useCodexStore.getState().currentThreadId).toBe("b");
 });
-it("keeps an actual filename's colon-number suffix rather than interpreting it as a line number", () => {
+it("keeps a literal colon-number suffix in the filename", async () => {
   render(
     <CommandActionItem
       action={{
@@ -60,10 +81,12 @@ it("keeps an actual filename's colon-number suffix rather than interpreting it a
     />,
   );
   fireEvent.click(screen.getByRole("link", { name: "log:42" }));
-  expect(useEditorStore.getState().activeFile).toBe("/old-a/log:42");
+  await waitFor(() =>
+    expect(useEditorStore.getState().activeFile).toBe("/old-a/log:42"),
+  );
   expect(useEditorStore.getState().revealLocation?.line).toBe(1);
 });
-it("inherits the content owner for relative paths and does not borrow the active project for an unknown owner", () => {
+it("inherits the content owner for relative paths and does not borrow the active project for an unknown owner", async () => {
   const action = {
     type: "read" as const,
     name: "file.ts",
@@ -76,12 +99,15 @@ it("inherits the content owner for relative paths and does not borrow the active
     </CodexContentOwner.Provider>,
   );
   fireEvent.click(screen.getByRole("link", { name: "file.ts" }));
-  expect(useEditorStore.getState().activeFile).toBe("/current-a/src/file.ts");
+  await waitFor(() =>
+    expect(useEditorStore.getState().activeFile).toBe("/current-a/src/file.ts"),
+  );
   view.unmount();
   render(
     <CommandActionItem action={action} threadId="unknown" status="completed" />,
   );
   expect(screen.queryByRole("link")).toBeNull();
+  expect(resolveWorkspaceFileReference).toHaveBeenCalledOnce();
 });
 it("does not claim an unfinished read has finished, and avoids the legacy query badges", () => {
   const action = {

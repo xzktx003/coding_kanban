@@ -6,6 +6,7 @@ import { useCodexStore } from "../stores/useCodexStore";
 import { useEditorStore, useWorkspaceStore } from "@session/stores";
 import { useSavedTurnReviewStore } from "@session/stores/useSavedTurnReviewStore";
 import { useSavedPatchStore } from "@session/stores/useSavedPatchStore";
+import { resolveWorkspaceFileReference } from "@session/services/workspaceFiles";
 const api = vi.hoisted(() => ({
   apply: vi.fn(),
   status: vi.fn(),
@@ -26,6 +27,12 @@ vi.mock("@session/services/savedPatchService", () => ({
 }));
 vi.mock("@session/services/apiAdapt", () => ({ gitReverseFiles: api.reverse }));
 vi.mock("@session/features/DiffViewer", () => ({ DiffViewer: () => null }));
+vi.mock("@session/services/workspaceFiles", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@session/services/workspaceFiles")
+  >()),
+  resolveWorkspaceFileReference: vi.fn(),
+}));
 const changes = [
   {
     path: "/a/file.py",
@@ -111,7 +118,7 @@ it("saved undo confirms its actual scope and reapply appears only after a matchi
   await waitFor(() => expect(api.apply).toHaveBeenCalledTimes(2));
   expect(api.apply.mock.calls[1][0].action).toBe("reapply");
 });
-it("opening full review dismisses a manually opened file preview", () => {
+it("opening full review dismisses a manually opened file preview", async () => {
   render(
     <CodexContentOwner.Provider value="a">
       <ThreadFileChangesSummary
@@ -123,9 +130,12 @@ it("opening full review dismisses a manually opened file preview", () => {
     </CodexContentOwner.Provider>,
   );
   fireEvent.click(screen.getByRole("button", { name: "预览 file.py Diff" }));
-  expect(api.previewOpen).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "file.py" }));
+  expect(screen.getByRole("dialog", { name: "file.py Diff 预览" })).toBeTruthy();
   expect(api.previewOpen).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "file.py" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "file.py Diff 预览" })).toBeNull(),
+  );
 });
 
 it("does not offer blank review or saved-patch actions for projected metadata", () => {
@@ -172,19 +182,27 @@ it("keeps short projected diffs previewable while long projected diffs stay unlo
       turnId="mixed-turn"
     />,
   );
-  expect(screen.getByRole("button", { name: "预览 file.py Diff" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "查看文件 large.py" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "预览 file.py Diff" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "查看文件 large.py" }),
+  ).toBeTruthy();
   expect(screen.getByText("详情未加载")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "预览 large.py Diff" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "预览 large.py Diff" }),
+  ).toBeNull();
   expect(screen.queryByText("+0")).toBeNull();
   expect(screen.queryByText("-0")).toBeNull();
   expect(api.apply).not.toHaveBeenCalled();
 });
 
-it("projected paths can open the owning file without opening an empty historical diff or changing input target", () => {
-  const reveal = vi
-    .spyOn(useEditorStore.getState(), "revealFile")
-    .mockImplementation(() => {});
+it("projected paths can open the real file without opening an empty historical diff or changing input target", async () => {
+  useEditorStore.getState().resetFiles();
+  vi.mocked(resolveWorkspaceFileReference).mockResolvedValue({
+    root: "/linked",
+    path: "/linked/file.py",
+  });
   render(
     <ThreadFileChangesSummary
       changes={changes.map((change) => ({
@@ -197,18 +215,25 @@ it("projected paths can open the owning file without opening an empty historical
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: "查看文件 file.py" }));
-  expect(reveal).toHaveBeenCalledWith("/a/file.py", "/a");
+  expect(resolveWorkspaceFileReference).toHaveBeenCalledWith(
+    "/a",
+    "/a/file.py",
+  );
+  await waitFor(() =>
+    expect(useEditorStore.getState().activeFile).toBe("/linked/file.py"),
+  );
   expect(useWorkspaceStore.getState().cwd).toBe("/b");
   expect(useCodexStore.getState().currentThreadId).toBe("b");
   expect(useSavedTurnReviewStore.getState().target).toBeNull();
   expect(api.apply).not.toHaveBeenCalled();
-  reveal.mockRestore();
 });
 
-it("projected deleted files cannot open a nonexistent source, while renames reveal the exact destination", () => {
-  const reveal = vi
-    .spyOn(useEditorStore.getState(), "revealFile")
-    .mockImplementation(() => {});
+it("resolves the exact rename destination and leaves projected deletions disabled", async () => {
+  useEditorStore.getState().resetFiles();
+  vi.mocked(resolveWorkspaceFileReference).mockResolvedValue({
+    root: "/linked",
+    path: "/linked/new:100%.py",
+  });
   const removed = {
     ...changes[0],
     kind: { type: "delete" as const },
@@ -225,7 +250,7 @@ it("projected deleted files cannot open a nonexistent source, while renames reve
   const button = screen.getByRole("button", { name: "查看文件 file.py" });
   expect((button as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(button);
-  expect(reveal).not.toHaveBeenCalled();
+  expect(resolveWorkspaceFileReference).not.toHaveBeenCalled();
   rerender(
     <ThreadFileChangesSummary
       changes={[
@@ -241,6 +266,11 @@ it("projected deleted files cannot open a nonexistent source, while renames reve
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: "查看文件 file.py" }));
-  expect(reveal).toHaveBeenCalledWith("/a/new:100%.py", "/a");
-  reveal.mockRestore();
+  expect(resolveWorkspaceFileReference).toHaveBeenCalledWith(
+    "/a",
+    "/a/new:100%.py",
+  );
+  await waitFor(() =>
+    expect(useEditorStore.getState().activeFile).toBe("/linked/new:100%.py"),
+  );
 });

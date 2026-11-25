@@ -11,7 +11,8 @@ import { QueueMessagePreview } from "./QueueMessagePreview";
 import { useIsMobile } from "@session/hooks/use-mobile";
 import { ComposerSheet } from "./v2/ComposerSheet";
 import { FollowupSnapshot } from "./v2/FollowupSnapshot";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { isAgentInteractionVisible } from "@session/session-dom";
 import { toast } from "sonner";
 import {
   ArrowDown,
@@ -85,10 +86,18 @@ function queueAccessReason(
   }
 }
 
+function restoreQueueFocus(trigger?: HTMLButtonElement | null) {
+  if (!trigger?.isConnected || !isAgentInteractionVisible()) return;
+  const doc = trigger.ownerDocument;
+  if (doc.activeElement === doc.body && !trigger.closest("[hidden],[inert]"))
+    trigger.focus({ preventScroll: true });
+}
+
 type QueueProps = {
   threadId: string | null;
   turnId: string | null;
   onSideChat?: (message: FollowupMessage) => void;
+  onSteeringEcho?: () => void;
 };
 import { hasVisibleFollowupQueue } from "./followupQueueState";
 import {
@@ -107,6 +116,7 @@ export function FollowupQueueContent({
   threadId,
   turnId,
   onSideChat,
+  onSteeringEcho,
   snapshot,
   inlineDetails = false,
   compactShelf = false,
@@ -130,13 +140,22 @@ export function FollowupQueueContent({
   const unresolved = unresolvedReason(state.items);
   const resumeBlock = unresolved || accessBlock;
   const [busy, setBusy] = useState(false),
-    [expanded, setExpanded] = useState(false),
+    [details, setDetails] = useState<{ threadId: string; opener: string } | null>(null),
     [editing, setEditing] = useState<string | null>(null),
     [text, setText] = useState(""),
     [confirm, setConfirm] = useState<FollowupAction | null>(null);
-  const editRef = useRef<HTMLTextAreaElement>(null),
+  const queueRef = useRef<HTMLElement>(null),
+    editRef = useRef<HTMLTextAreaElement>(null),
+    editMenuRef = useRef<HTMLButtonElement>(null),
+    returnEditFocus = useRef<HTMLButtonElement | null>(null),
     focusEditAfterClose = useRef(false),
     changing = useRef(false);
+  useLayoutEffect(() => {
+    if (editing || busy) return;
+    const trigger = returnEditFocus.current;
+    returnEditFocus.current = null;
+    if (railPresent) restoreQueueFocus(trigger);
+  }, [busy, editing, railPresent]);
   useEffect(() => {
     if (editing) {
       const frame = requestAnimationFrame(() => editRef.current?.focus());
@@ -146,17 +165,25 @@ export function FollowupQueueContent({
   useEffect(() => {
     setConfirm(null);
     setEditing(null);
-    setExpanded(false);
+    setDetails(null);
   }, [threadId]);
   useEffect(() => {
     if (!railPresent) {
       setConfirm(null);
-      setExpanded(false);
+      setDetails(null);
     }
   }, [railPresent]);
   const items = state.items.filter(
     (m) => m.status !== "sent" && m.status !== "cancelled",
   );
+  const expanded = details !== null;
+  const openDetails = (opener: string) => {
+    if (threadId) setDetails({ threadId, opener });
+  };
+  const closeDetails = () => {
+    setDetails(null);
+    setEditing(null);
+  };
   const needsMigration =
     nativeAuthority &&
     items.some((item) => item.authority === "legacy") &&
@@ -180,6 +207,8 @@ export function FollowupQueueContent({
     );
     if (sends && accessBlock) return;
     if (action.type === "resume" && unresolved) return;
+    const editedField = action.type === "edit" ? editRef.current : null;
+    const editMenu = editMenuRef.current;
     changing.current = true;
     setBusy(true);
     try {
@@ -189,11 +218,16 @@ export function FollowupQueueContent({
         if (unresolvedReason(latest.items)) return;
         revision = latest.revision;
       }
-      // Read metadata immediately before an action that can dispatch work. A
-      // release only enables the user's retry; it never resends automatically.
-      if (sends && queueAccessReason(await refreshCodexAccess(threadId)))
+      // Steer checks access in the service after showing the pending message.
+      if (sends && action.type !== "steer" && queueAccessReason(await refreshCodexAccess(threadId)))
         return;
-      const result = await followupService.change(threadId, revision, action);
+      const result =
+        action.type === "steer" && (details || onSteeringEcho)
+          ? await followupService.change(threadId, revision, action, () => {
+              if (details) closeDetails();
+              onSteeringEcho?.();
+            })
+          : await followupService.change(threadId, revision, action);
       if (
         (action.type === "delete" || action.type === "edit") &&
         result.undo &&
@@ -240,6 +274,14 @@ export function FollowupQueueContent({
             : undefined,
         );
       }
+      if (editedField?.isConnected && editRef.current === editedField) {
+        const doc = editedField.ownerDocument;
+        if (
+          doc.activeElement === doc.body ||
+          editedField.closest(".session-queue-edit")?.contains(doc.activeElement)
+        )
+          returnEditFocus.current = editMenu;
+      }
       setEditing(null);
       setConfirm(null);
     } catch (e) {
@@ -248,6 +290,15 @@ export function FollowupQueueContent({
       changing.current = false;
       setBusy(false);
     }
+  };
+  const cancelEdit = () => {
+    returnEditFocus.current = editMenuRef.current;
+    setEditing(null);
+  };
+  const canSaveEdit = (message: FollowupMessage) =>
+    Boolean(text.trim() || message.images.length || message.contexts?.length);
+  const saveEdit = (message: FollowupMessage) => {
+    if (canSaveEdit(message)) void change({ type: "edit", id: message.id, text });
   };
   const remove = (m: FollowupMessage) =>
     m.status === "uncertain"
@@ -283,7 +334,8 @@ export function FollowupQueueContent({
           type="button"
           size="sm"
           variant="ghost"
-          onClick={() => setExpanded(true)}
+          data-queue-details-trigger="status"
+          onClick={() => openDetails("status")}
         >
           {state.items.some((m) => m.status === "uncertain")
             ? "核对送达状态"
@@ -296,8 +348,9 @@ export function FollowupQueueContent({
           variant="ghost"
           disabled={busy || !!resumeBlock}
           title={resumeBlock}
+          data-queue-details-trigger="status"
           onClick={() =>
-            needsMigration ? setExpanded(true) : void change({ type: "resume" })
+            needsMigration ? openDetails("status") : void change({ type: "resume" })
           }
         >
           <Play size={14} />
@@ -367,7 +420,8 @@ export function FollowupQueueContent({
                       ? "无法确认消息是否已送达。请先查看对话，再删除这条已保存的消息。"
                       : "这条排队中的消息未能发送\n重试、编辑或删除该消息以继续发送排队的消息"
                   }
-                  onClick={() => setExpanded(true)}
+                  data-queue-details-trigger={`warning:${m.id}`}
+                  onClick={() => openDetails(`warning:${m.id}`)}
                 >
                   <TriangleAlert
                     data-queue-warning-icon=""
@@ -397,7 +451,8 @@ export function FollowupQueueContent({
                         ? `查看排队消息 ${index + 1} 的发送配置与上下文`
                         : "查看发送配置与上下文"
                   }
-                  onClick={() => setExpanded(true)}
+                  data-queue-details-trigger={`preview:${m.id}`}
+                  onClick={() => openDetails(`preview:${m.id}`)}
                 >
                   {queuePreviewText(m)}
                 </button>
@@ -487,6 +542,8 @@ export function FollowupQueueContent({
                     variant="ghost"
                     aria-label={`排队消息操作 ${index + 1}`}
                     disabled={busy}
+                    data-queue-details-trigger={`menu:${m.id}`}
+                    ref={editing === m.id ? editMenuRef : undefined}
                   >
                     {compactShelf ? (
                       <ComposerRailIcon name="more" />
@@ -547,7 +604,7 @@ export function FollowupQueueContent({
                       编辑消息
                     </DropdownMenuItem>
                     {!inlineDetails && (
-                      <DropdownMenuItem onSelect={() => setExpanded(true)}>
+                      <DropdownMenuItem onSelect={() => openDetails(`menu:${m.id}`)}>
                         查看发送配置与上下文
                       </DropdownMenuItem>
                     )}
@@ -589,7 +646,7 @@ export function FollowupQueueContent({
                         title={resumeBlock}
                         onSelect={() =>
                           needsMigration
-                            ? setExpanded(true)
+                            ? openDetails(`menu:${m.id}`)
                             : void change({ type: "resume" })
                         }
                       >
@@ -625,9 +682,15 @@ export function FollowupQueueContent({
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Escape") {
+                  if (e.defaultPrevented) return;
+                  if (
+                    e.key === "Escape" &&
+                    !e.nativeEvent.isComposing &&
+                    e.nativeEvent.keyCode !== 229
+                  ) {
+                    e.preventDefault();
                     e.stopPropagation();
-                    setEditing(null);
+                    cancelEdit();
                   }
                   if (
                     (e.ctrlKey || e.metaKey) &&
@@ -638,7 +701,7 @@ export function FollowupQueueContent({
                     })
                   ) {
                     e.preventDefault();
-                    void change({ type: "edit", id: m.id, text });
+                    saveEdit(m);
                   }
                 }}
               />
@@ -647,18 +710,17 @@ export function FollowupQueueContent({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  onClick={() => setEditing(null)}
+                  onClick={cancelEdit}
                 >
                   取消编辑
                 </Button>
                 <Button
                   type="button"
                   size="sm"
-                  disabled={
-                    busy ||
-                    (!text.trim() && !m.images.length && !m.contexts?.length)
-                  }
-                  onClick={() => void change({ type: "edit", id: m.id, text })}
+                  disabled={!canSaveEdit(m)}
+                  aria-disabled={busy || undefined}
+                  className="aria-disabled:opacity-50"
+                  onClick={() => saveEdit(m)}
                 >
                   保存消息
                 </Button>
@@ -726,6 +788,8 @@ export function FollowupQueueContent({
   );
   return (
     <section
+      ref={queueRef}
+      data-queue-thread={threadId}
       className={`session-followup-queue ${inlineDetails ? "session-queue-detail" : "session-queue-shelf"}`}
       aria-label="消息队列"
     >
@@ -760,7 +824,7 @@ export function FollowupQueueContent({
       {!snapshot.archived && (inlineDetails || !expanded) &&
         (items.length > 0 || state.paused) &&
         queueList}
-      {!snapshot.archived && railPresent && expanded && !inlineDetails && (
+      {!snapshot.archived && railPresent && details && !inlineDetails && (
         <ComposerSheet
           title={`待发送消息 · ${items.length}`}
           description={
@@ -768,9 +832,19 @@ export function FollowupQueueContent({
               ? "官方队列按线程设置执行；旧队列保留原快照并等待明确迁移。"
               : "按顺序发送；配置来自入队时的快照。"
           }
-          onClose={() => {
-            setExpanded(false);
-            setEditing(null);
+          onClose={closeDetails}
+          returnFocus={() => {
+            // The shelf is remounted when the dialog releases the list.
+            const queue = queueRef.current;
+            if (queue?.dataset.queueThread !== details.threadId) return;
+            restoreQueueFocus(queue.querySelector<HTMLButtonElement>(
+              `[data-queue-details-trigger="${CSS.escape(details.opener)}"]`,
+            ));
+          }}
+          onEscapeKeyDown={(event) => {
+            if (!editRef.current) return;
+            event.preventDefault();
+            if (!event.isComposing && event.keyCode !== 229) cancelEdit();
           }}
         >
           <section className="session-followup-queue session-queue-detail">
@@ -787,7 +861,8 @@ export function FollowupQueueContent({
         <button
           type="button"
           className="session-queue-expand"
-          onClick={() => setExpanded(true)}
+          data-queue-details-trigger="expand"
+          onClick={() => openDetails("expand")}
         >
           查看发送配置与上下文 <ChevronDown size={14} />
         </button>
@@ -797,9 +872,13 @@ export function FollowupQueueContent({
           type="button"
           className="session-queue-expand"
           aria-expanded={expanded}
+          data-queue-details-trigger="expand"
           onClick={() => {
-            setExpanded(!expanded);
-            setEditing(null);
+            if (expanded) closeDetails();
+            else {
+              setEditing(null);
+              openDetails("expand");
+            }
           }}
         >
           {expanded

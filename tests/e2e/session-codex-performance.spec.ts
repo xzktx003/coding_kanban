@@ -162,15 +162,17 @@ test("long Codex history stays bounded, scrollable and isolated from background 
   await page.evaluate(async () => {
     const { useCodexStore } =
       await import(performance.getEntriesByType("resource").findLast(e => new URL(e.name).pathname === '/src/session-mode/components/codex/stores/index.ts')?.name ?? '/src/session-mode/components/codex/stores/index.ts');
-    useCodexStore.getState().addEvent("perf-history", {
-      method: "item/agentMessage/delta",
-      params: {
-        threadId: "perf-history",
-        turnId: "stream-turn",
-        itemId: "stream-item",
-        delta: "流式更新",
+    useCodexStore.getState().setStreamingAgentDeltas("perf-history", [
+      {
+        method: "item/agentMessage/delta",
+        params: {
+          threadId: "perf-history",
+          turnId: "stream-turn",
+          itemId: "stream-item",
+          delta: "流式更新",
+        },
       },
-    });
+    ]);
   });
   await expect(page.getByText("性能消息 0", { exact: true })).toBeVisible();
   const scrollTop = await viewport.evaluate((element) => element.scrollTop);
@@ -190,21 +192,23 @@ test("long Codex history stays bounded, scrollable and isolated from background 
     await viewport.evaluate((element) => element.scrollTop),
   ).toBeLessThanOrEqual(scrollTop + 2);
   await page
-    .getByRole("button", { name: "Scroll to bottom", exact: true })
+    .getByRole("button", { name: /回到最新/ })
     .click();
   await expect(page.getByText("流式更新", { exact: true })).toBeVisible();
   await page.evaluate(async () => {
     const { useCodexStore } =
       await import(performance.getEntriesByType("resource").findLast(e => new URL(e.name).pathname === '/src/session-mode/components/codex/stores/index.ts')?.name ?? '/src/session-mode/components/codex/stores/index.ts');
-    useCodexStore.getState().addEvent("perf-history", {
-      method: "item/agentMessage/delta",
-      params: {
-        threadId: "perf-history",
-        turnId: "stream-turn",
-        itemId: "stream-item",
-        delta: "完成",
+    useCodexStore.getState().setStreamingAgentDeltas("perf-history", [
+      {
+        method: "item/agentMessage/delta",
+        params: {
+          threadId: "perf-history",
+          turnId: "stream-turn",
+          itemId: "stream-item",
+          delta: "完成",
+        },
       },
-    });
+    ]);
   });
   await expect(page.getByText("流式更新完成", { exact: true })).toBeVisible();
   await expect(editor).toHaveText("性能测试草稿");
@@ -214,15 +218,17 @@ test("long Codex history stays bounded, scrollable and isolated from background 
       await import(performance.getEntriesByType("resource").findLast(e => new URL(e.name).pathname === '/src/session-mode/components/codex/stores/index.ts')?.name ?? '/src/session-mode/components/codex/stores/index.ts');
     const start = performance.now();
     for (let i = 0; i < 30; i++)
-      useCodexStore.getState().addEvent("background", {
-        method: "item/agentMessage/delta",
-        params: {
-          threadId: "background",
-          turnId: "background-turn",
-          itemId: "background-item",
-          delta: "更新",
+      useCodexStore.getState().setStreamingAgentDeltas("background", [
+        {
+          method: "item/agentMessage/delta",
+          params: {
+            threadId: "background",
+            turnId: "background-turn",
+            itemId: "background-item",
+            delta: "更新",
+          },
         },
-      });
+      ]);
     await new Promise((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(resolve)),
     );
@@ -269,7 +275,7 @@ test("long Codex history stays bounded, scrollable and isolated from background 
     )
     .toBe(anchor);
   await page
-    .getByRole("button", { name: "Scroll to bottom", exact: true })
+    .getByRole("button", { name: /回到最新/ })
     .click();
   await expect(page.getByText("流式更新完成", { exact: true })).toBeVisible();
   await page.screenshot({ path: ".dev-runtime/perf-diagnosis/desktop.png" });

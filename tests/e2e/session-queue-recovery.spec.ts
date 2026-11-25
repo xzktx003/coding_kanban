@@ -72,9 +72,8 @@ for (const viewport of [
       ).toBeDisabled();
       await page.keyboard.press("Escape");
       expect(mutations).toEqual([]);
-      await page
-        .getByRole("button", { name: "处理失败消息", exact: true })
-        .click();
+      const details = page.getByRole("button", { name: "处理失败消息", exact: true });
+      await details.click();
       const dialog = page.getByRole("dialog");
       await expect(
         dialog.getByText(original.text, { exact: true }),
@@ -100,6 +99,7 @@ for (const viewport of [
       await dialog
         .getByRole("button", { name: "关闭面板", exact: true })
         .click();
+      await expect(details).toBeFocused();
       await expect(editor).toHaveText("独立的新草稿");
       access = "readonly";
       f.fail();
@@ -161,8 +161,7 @@ test("uncertain delivery requires confirmation before retry and ordinary pause c
     await expect
       .poll(async () => (await f.queue.get("ux-0")).items[0].status)
       .toBe("queued");
-    const current = await f.queue.get("ux-0");
-    await f.queue.change("ux-0", current.revision, { type: "pause" });
+    await f.queue.pause("ux-0");
     await expect(page.getByText("队列已暂停", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "继续", exact: true }).click();
     await expect

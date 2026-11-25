@@ -1,34 +1,43 @@
 import { useEffect, useRef, type ReactNode } from "react";
-/** Original p3/Eei cadence: first sweep 600ms, one-second sweep every four seconds. */
-export function NativeCadencedShimmer({ children }: { children: ReactNode }) {
+import { useNativeActivityMotion } from "./useNativeActivityMotion";
+
+export function NativeCadencedShimmer({
+  children,
+  startWithSweep = false,
+  onSweepChange,
+}: {
+  children: ReactNode;
+  startWithSweep?: boolean;
+  onSweepChange?: (sweeping: boolean) => void;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
+  const enabled = useNativeActivityMotion(ref, true);
   useEffect(() => {
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const element = ref.current;
-    if (!element) return;
+    if (!element || !enabled) return;
+    let next: ReturnType<typeof setTimeout> | undefined;
     let finish: ReturnType<typeof setTimeout> | undefined;
-    let interval: ReturnType<typeof setInterval> | undefined;
+    const end = () => {
+      element.classList.remove("is-sweeping");
+      finish = undefined;
+      onSweepChange?.(false);
+    };
     const sweep = () => {
-      if (document.hidden || element.closest("[hidden]")) return;
-      if (finish) clearTimeout(finish);
-      element.classList.remove("is-sweeping");
       element.classList.add("is-sweeping");
-      finish = setTimeout(() => {
-        element.classList.remove("is-sweeping");
-        finish = undefined;
-      }, 1000);
+      onSweepChange?.(true);
+      finish = setTimeout(end, 1000);
+      next = setTimeout(sweep, 4000);
     };
-    const initial = setTimeout(() => {
-      sweep();
-      interval = setInterval(sweep, 4000);
-    }, 600);
+    if (startWithSweep) sweep();
+    else next = setTimeout(sweep, 600);
     return () => {
-      clearTimeout(initial);
-      if (finish) clearTimeout(finish);
-      if (interval) clearInterval(interval);
-      element.classList.remove("is-sweeping");
+      clearTimeout(next);
+      if (finish !== undefined) {
+        clearTimeout(finish);
+        end();
+      }
     };
-  }, []);
+  }, [enabled, onSweepChange, startWithSweep]);
   return (
     <span ref={ref} className="codex-cadenced-shimmer">
       {children}

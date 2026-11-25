@@ -176,8 +176,9 @@ it("labels projected MCP details as unloaded without inventing an empty result o
       }
     />,
   );
-  expect(screen.getByText("详情未加载")).toBeTruthy();
+  expect(screen.queryByText("详情未加载")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Inspect/ }));
+  expect(screen.getByText("详情未加载")).toBeTruthy();
   expect(screen.getByRole("alert").textContent).toBe("Real failure");
   expect(screen.queryByText("工具未返回任何内容")).toBeNull();
   expect(

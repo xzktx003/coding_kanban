@@ -596,6 +596,7 @@ export function registerSessionFollowupRoutes(
   let queue!: NativeCodexFollowups | CodexFollowups;
   let selecting: Promise<void> | undefined;
   let legacyScope: string | undefined;
+  let legacyNamespace: string | undefined;
   const assertLegacyScope = async (expected?: string) => {
     if (!legacyScope) return;
     const selected = await options.protocol!.read();
@@ -610,6 +611,7 @@ export function registerSessionFollowupRoutes(
       acquired = true;
       if (selected?.backend === "legacy-stdio") {
         legacyScope = selected.scopeToken;
+        legacyNamespace = selected.namespace;
         const legacyRuntime: FollowupRuntime = {
           ...admittedRuntime, context: undefined, guardedCall: undefined,
           call: async (method, params) => {
@@ -749,16 +751,37 @@ export function registerSessionFollowupRoutes(
       if (!message(target[field]).trim()) invalid();
     if (target.title != null) message(target.title);
     await ready();
-    if (legacyScope && data.expectedScope !== legacyScope) throw new FollowupRejected("运行服务范围已变化，操作尚未提交");
+    const selected = queue;
+    if (selected instanceof NativeCodexFollowups) {
+      const operationId = id(data.operationId);
+      return admit(threadId, () => selected.review(
+        threadId, data.delivery, target, operationId, data.expectedScope,
+      ));
+    }
+    if (legacyScope && data.expectedScope !== legacyScope)
+      throw new FollowupRejected("运行服务范围已变化，操作尚未提交");
     await assertLegacyScope(data.expectedScope);
-    return admit(threadId, () => queue instanceof NativeCodexFollowups ? queue.review(threadId, data.delivery, target, id(data.operationId), data.expectedScope) : queue.review(threadId, data.delivery, target));
+    const operation = data.operationId === undefined
+      ? undefined
+      : { id: id(data.operationId), namespace: legacyNamespace };
+    return admit(threadId, () => selected.review(threadId, data.delivery, target, operation));
   });
   app.get<{ Querystring: { threadId?: string; operationId?: string; expectedScope?: string } }>("/api/session/followups/review", { errorHandler: followupErrorHandler }, async (request, reply) => {
     const threadId = id(request.query.threadId), operationId = id(request.query.operationId);
     await ready();
     reply.header("cache-control", "no-store");
-    if (!(queue instanceof NativeCodexFollowups)) return reply.code(409).send({ error: "旧运行服务不支持持久审查回执" });
-    return (await queue.reviewReceipt(threadId, operationId, request.query.expectedScope)) ?? reply.code(404).send({ error: "尚未登记此审查操作" });
+    let receipt;
+    if (queue instanceof NativeCodexFollowups) {
+      receipt = await queue.reviewReceipt(threadId, operationId, request.query.expectedScope);
+    } else {
+      const expectedScope = request.query.expectedScope;
+      if (legacyScope && expectedScope !== legacyScope)
+        throw new FollowupRejected("运行服务范围已变化，请核对原会话");
+      await assertLegacyScope(expectedScope);
+      receipt = await queue.reviewReceipt(threadId, { id: operationId, namespace: legacyNamespace });
+      await assertLegacyScope(expectedScope);
+    }
+    return receipt ?? reply.code(404).send({ error: "尚未登记此审查操作" });
   });
   let timer: ReturnType<typeof setTimeout> | undefined,
     streamTimer: ReturnType<typeof setTimeout> | undefined;

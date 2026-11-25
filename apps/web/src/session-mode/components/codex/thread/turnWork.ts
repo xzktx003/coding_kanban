@@ -128,16 +128,19 @@ export function projectTurnWork(
   };
   const owner = (row: ActivityDisplayRow) => ownerDetails(row)?.key ?? null;
   const finalIds = new Map<string, Set<string>>();
+  const commentaryIds = new Map<string, Set<string>>();
   for (const event of events) {
     if (
       (event.method === "item/started" || event.method === "item/completed") &&
-      event.params.item.type === "agentMessage" &&
-      event.params.item.phase === "final_answer"
+      event.params.item.type === "agentMessage"
     ) {
+      const phase = event.params.item.phase;
+      if (phase !== "final_answer" && phase !== "commentary") continue;
+      const byTurn = phase === "final_answer" ? finalIds : commentaryIds;
       const key = turnWorkKey(event.params.threadId, event.params.turnId),
-        ids = finalIds.get(key) ?? new Set<string>();
+        ids = byTurn.get(key) ?? new Set<string>();
       ids.add(event.params.item.id);
-      finalIds.set(key, ids);
+      byTurn.set(key, ids);
     }
   }
   const isProcess = (row: ActivityDisplayRow, key: string) => {
@@ -270,7 +273,10 @@ export function projectTurnWork(
   // turn. Earlier process rows remain in the event log and can be reopened;
   // this projection never changes execution state or discards protocol data.
   const preview = new Map<string, Set<string>>();
-  const latestComment = new Map<string, string>();
+  const latestComment = new Map<
+    string,
+    { rowKey: string; confirmed: boolean }
+  >();
   const latestActivity = new Map<string, string>();
   const latestOther = new Map<string, string>();
   for (const row of rows) {
@@ -314,12 +320,20 @@ export function projectTurnWork(
       event.method === "item/agentMessage/delta" ||
       ((event.method === "item/started" || event.method === "item/completed") &&
         event.params.item.type === "agentMessage")
-    )
-      latestComment.set(key, row.key);
-    else latestOther.set(key, row.key);
+    ) {
+      const id =
+        event.method === "item/agentMessage/delta"
+          ? event.params.itemId
+          : event.params.item.id;
+      const confirmed = commentaryIds.get(key)?.has(id) ?? false;
+      // Unclassified history can fill an empty preview. Keep native commentary
+      // when the same turn also carries older records without a phase.
+      if (confirmed || !latestComment.get(key)?.confirmed)
+        latestComment.set(key, { rowKey: row.key, confirmed });
+    } else latestOther.set(key, row.key);
   }
   for (const [key, visible] of preview) {
-    const comment = latestComment.get(key);
+    const comment = latestComment.get(key)?.rowKey;
     const streamingComment =
       liveItem &&
       turnWorkKey(liveItem.threadId, liveItem.turnId) === key &&

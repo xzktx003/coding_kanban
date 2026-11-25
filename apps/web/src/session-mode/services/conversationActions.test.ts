@@ -10,7 +10,7 @@ vi.mock("./apiAdapt/shared", () => ({
 vi.mock("./nativeOperationContext", () => ({ readNativeOperationContext: async () => ({ scopeToken: "fixture-scope", namespace: "fixture-domain" }) }));
 import { invalidateCodexOperationScope } from "./codexOperationScope";
 import { useSideChatStore } from "../stores/useSideChatStore";
-import { createSideChat, runConversationReview } from "./conversationActions";
+import { createSideChat, reconcileConversationReview, runConversationReview } from "./conversationActions";
 import { useCodexStore } from "../components/codex/stores";
 import { useAgentCenterStore } from "../stores/useAgentCenterStore";
 import {
@@ -80,6 +80,29 @@ it("uses the review thread returned by the backend and keeps the source selected
   expect(
     useAgentCenterStore.getState().cards.some((c) => c.id === "review"),
   ).toBe(true);
+});
+it("opens a recovered detached review without reviving its completed turn", async () => {
+  api.startReview.mockRejectedValueOnce(new Error("lost response"));
+  await expect(runConversationReview("main", "detached", { type: "uncommittedChanges" }))
+    .rejects.toThrow(/待核对/);
+  const { operationId } = api.startReview.mock.calls[0][0];
+  const terminal = {
+    turnId: "review-turn", status: "completed" as const, startedAtMs: 1, durationMs: 1200,
+  };
+  useCodexStore.setState({
+    turnTimingMap: { "review-thread": terminal },
+    threadStatusMap: { "review-thread": { type: "idle" } },
+  });
+  api.readReview.mockResolvedValueOnce({
+    operationId, threadId: "main", status: "accepted", reviewThreadId: "review-thread",
+    turn: { id: terminal.turnId, status: "inProgress", items: [] },
+  });
+  await expect(reconcileConversationReview("main", operationId)).resolves.toBe("review-thread");
+  expect(useSideChatStore.getState().chat).toMatchObject({ id: "review-thread", parentId: "main" });
+  expect(useCodexStore.getState().currentThreadId).toBe("main");
+  expect(useCodexStore.getState().turnTimingMap["review-thread"]).toBe(terminal);
+  expect(useCodexStore.getState().threadStatusMap["review-thread"]).toEqual({ type: "idle" });
+  expect(api.startReview).toHaveBeenCalledTimes(1);
 });
 it("does not retain forked tool payloads in side-chat metadata", async () => {
   const thread = {

@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Route } from "@playwright/test";
 import { installSessionUxFixture, seedSessionUx } from "./session-ux-fixture";
+import { setup } from "./session-composer-v2-fixture";
 
 const inputs = [
   "apps/web/src/session-mode/components/codex/composer/AccessModePopover.tsx",
+  "apps/web/src/session-mode/components/codex/composer/NativeFullAccessConfirmation.tsx",
+  "apps/web/src/session-mode/components/codex/composer/PermissionProfiles.tsx",
   "apps/web/src/session-mode/components/codex/composer/Composer.tsx",
   "apps/web/src/session-mode/components/codex/composer/SideChatPanel.tsx",
   "apps/web/src/session-mode/components/codex/composer/AccessModePopover.native.test.tsx",
@@ -30,6 +33,92 @@ const hashes = () =>
     path,
     sha256: createHash("sha256").update(readFileSync(path)).digest("hex"),
   }));
+
+for (const action of ["retry", "next page"] as const)
+  test(`permission profiles retain keyboard focus during ${action}`, async ({ page }, info) => {
+    const retry = action === "retry";
+    await page.setViewportSize({ width: retry ? 1440 : 390, height: retry ? 900 : 560 });
+    const requests: Array<{ method: string; data: unknown }> = [];
+    let waiting: Route | undefined;
+    let holdResponse = false;
+    const fixture = await setup(page, false, async () => {
+      await page.route("**/api/session/api/codex/permissionProfile/list", async (route) => {
+        const request = route.request();
+        requests.push({ method: request.method(), data: request.postDataJSON() });
+        if (!holdResponse) {
+          await route.fulfill({ json: retry
+            ? { data: null, nextCursor: null }
+            : { data: [{ id: "fixture-page-one", allowed: true }], nextCursor: "last" },
+          });
+        } else {
+          waiting = route;
+        }
+      });
+    });
+    try {
+      const composer = page.locator(".session-codex-composer").first();
+      const editor = composer.locator("[contenteditable=true]");
+      await editor.fill("保留权限菜单下方的未发送草稿");
+      const trigger = composer.getByRole("button", { name: /^执行权限：/ });
+      await trigger.press("ArrowDown");
+      const menu = page.getByRole("menu");
+      await expect(menu).toBeVisible();
+      await page.keyboard.press("End");
+      await expect(menu.getByRole("menuitem", { name: "更多权限", exact: true })).toBeFocused();
+      await page.keyboard.press("Enter");
+      expect(requests).toEqual([]);
+      await page.keyboard.press("End");
+      await expect(menu.getByRole("menuitem", { name: "计划模式", exact: true })).toBeFocused();
+      await page.keyboard.press("ArrowUp");
+      await expect(menu.getByRole("menuitemradio", { name: "只读", exact: true })).toBeFocused();
+      await page.keyboard.press("ArrowUp");
+      await expect(menu.getByRole("menuitem", { name: "选择权限配置…", exact: true })).toBeFocused();
+      await page.keyboard.press("Enter");
+      const disclosure = menu.getByRole("menuitem", { name: "收起权限配置", exact: true });
+      await expect(disclosure).toBeFocused();
+      const first = retry
+        ? menu.getByRole("menuitem", { name: "重试读取", exact: true })
+        : menu.getByRole("menuitemradio", { name: "fixture-page-one", exact: true });
+      await expect(first).toBeVisible();
+      await page.keyboard.press("ArrowDown");
+      await expect(first).toBeFocused();
+      if (!retry) {
+        await page.keyboard.press("ArrowDown");
+        await expect(menu.getByRole("menuitem", { name: "更多权限配置", exact: true })).toBeFocused();
+      }
+      holdResponse = true;
+      await page.keyboard.press("Enter");
+      await expect.poll(() => !!waiting).toBe(true);
+      await expect(menu.getByRole("status")).toHaveText("正在读取权限配置…");
+      await expect(disclosure).toBeFocused({ timeout: 1500 });
+      await expect(menu.getByRole("menuitem", { name: "更多权限配置", exact: true })).toHaveCount(0);
+      await waiting!.fulfill({ json: {
+        data: retry ? [{ id: "fixture-recovered", allowed: true }] : [],
+        nextCursor: null,
+      } });
+      const next = retry
+        ? menu.getByRole("menuitemradio", { name: "fixture-recovered", exact: true })
+        : menu.getByRole("menuitem", { name: "返回首批权限配置", exact: true });
+      await expect(next).toBeVisible();
+      if (!retry) await expect(menu.getByRole("status")).toHaveText("没有可用的权限配置");
+      await expect(disclosure).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      await expect(next).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(trigger).toBeFocused();
+      await expect(editor).toHaveText("保留权限菜单下方的未发送草稿");
+      const cwd = fixture.fixture.threads[0].cwd;
+      expect(requests).toEqual([
+        { method: "POST", data: { cwd, cursor: null, limit: 50 } },
+        { method: "POST", data: { cwd, cursor: retry ? null : "last", limit: 50 } },
+      ]);
+      expect(fixture.calls).toEqual([]);
+      expect(fixture.errors).toEqual([]);
+    } finally {
+      await info.attach("permission-profile-reads", { body: JSON.stringify(requests), contentType: "application/json" });
+      await fixture.close();
+    }
+  });
 
 for (const width of [1440, 390]) {
   test(`side permission actions preserve the main thread and drafts at ${width}px`, async ({
@@ -255,9 +344,22 @@ for (const width of [1440, 390]) {
       expect(initial.main.sandbox).toBe("danger-full-access");
       expect(initial.defaults.approvalPolicy).toBe("never");
       const trigger = side.getByRole("button", { name: /^执行权限：/ });
-      const open = async () => {
-        await trigger.click();
-        return page.getByRole("menu");
+      const open = async (advanced = false) => {
+        if (advanced && width === 1440) await trigger.press("ArrowDown");
+        else await trigger.click();
+        const menu = page.getByRole("menu");
+        if (advanced) {
+          const more = menu.getByRole("menuitem", { name: "更多权限", exact: true });
+          if (width === 1440) {
+            await page.keyboard.press("End");
+            await expect(more).toBeFocused({ timeout: 2000 });
+            await page.keyboard.press("Enter");
+            await expect(
+              menu.getByRole("menuitem", { name: "收起更多权限", exact: true }),
+            ).toBeFocused();
+          } else await more.click({ timeout: 3000 });
+        }
+        return menu;
       };
       const check = async (phase: string) => {
         const state = await snapshot();
@@ -270,10 +372,17 @@ for (const width of [1440, 390]) {
         await expect(sideEditor).toHaveValue("侧边会话未发送草稿");
         return state;
       };
-      await (await open()).getByRole("menuitemradio", { name: "只读" }).click();
+      const readOnly = (await open(true)).getByRole("menuitemradio", { name: "只读" });
+      if (width === 1440) {
+        await page.keyboard.press("End");
+        await expect(page.getByRole("menuitem", { name: "计划模式", exact: true })).toBeFocused();
+        await page.keyboard.press("ArrowUp");
+        await expect(readOnly).toBeFocused();
+        await page.keyboard.press("Enter");
+      } else await readOnly.click();
       await expect(trigger).toBeFocused();
       expect((await check("read-only")).side?.sandbox).toBe("read-only");
-      await (await open()).getByRole("menuitem", { name: "计划模式" }).click();
+      await (await open(true)).getByRole("menuitem", { name: "计划模式" }).click();
       await expect(trigger).toBeFocused();
       expect((await check("plan")).side?.collaborationMode).toBe("plan");
       await (await open())
@@ -290,9 +399,18 @@ for (const width of [1440, 390]) {
       await expect(dialog).toBeVisible();
       await dialog.getByRole("button", { name: "取消", exact: true }).click();
       await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused({ timeout: 2500 });
       expect((await check("full-access-cancelled")).side).toEqual(
         requested.side,
       );
+      await (await open())
+        .getByRole("menuitemradio", { name: /完全访问权限/ })
+        .click();
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      expect((await check("full-access-escaped")).side).toEqual(requested.side);
       await (await open())
         .getByRole("menuitemradio", { name: /完全访问权限/ })
         .click();
@@ -300,13 +418,38 @@ for (const width of [1440, 390]) {
         .getByRole("button", { name: "确认", exact: true })
         .click();
       await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
       expect((await check("full-access-confirmed")).side?.sandbox).toBe(
         "danger-full-access",
       );
       await open();
       await page.keyboard.press("Escape");
       await expect(trigger).toBeFocused();
-      await check("escape");
+      const afterEscape = await check("escape");
+
+      const documentation = "https://developers.openai.com/codex/concepts/sandboxing#how-you-control-it";
+      await page.context().route("https://developers.openai.com/codex/concepts/sandboxing", (route) =>
+        route.fulfill({ contentType: "text/html", body: "<title>Sandbox documentation fixture</title>" }),
+      );
+      const learn = (await open()).getByRole("menuitem", { name: "了解更多", exact: true });
+      if (width === 1440) {
+        await page.keyboard.press("Home");
+        await expect(learn).toBeFocused();
+      }
+      const [documentationPage] = await Promise.all([
+        page.context().waitForEvent("page", { timeout: 5000 }),
+        width === 1440 ? page.keyboard.press("Enter") : learn.click(),
+      ]);
+      try {
+        await expect(documentationPage).toHaveURL(documentation);
+        await expect(documentationPage).toHaveTitle("Sandbox documentation fixture");
+      } finally {
+        await documentationPage.close();
+      }
+      await expect(learn).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(trigger).toBeFocused();
+      expect((await check("documentation")).side).toEqual(afterEscape.side);
       // Restoring a stored model notice is not a picker commit. It stays
       // silent; user-operation warnings have their own native toast tests.
       await page.evaluate(async () => {

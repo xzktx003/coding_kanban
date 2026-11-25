@@ -1,5 +1,8 @@
 import { beforeEach, expect, it } from "vitest";
+import type { ServerNotification } from "@session/bindings";
 import { useCodexStore } from "./useCodexStore";
+import { buildThreadRows } from "../thread/threadRows";
+import { mergeThreadHistory } from "@session/utils/mergeThreadHistory";
 import {
   trackCodexTranscript,
   markCodexTranscriptDormant,
@@ -390,6 +393,132 @@ it("keeps a partial answer once when a turn ends without its item snapshot", () 
   expect((state.events.thread[0] as any).params.delta).toBe(
     "visible partial reply",
   );
+});
+
+it.each(["item/completed", "turn/completed"] as const)(
+  "keeps streamed text through a blank %s and replaces it with the real final answer",
+  (method) => {
+    const store = useCodexStore.getState();
+    const threadId = "thread";
+    const turnId = "turn";
+    const item = {
+      id: "message",
+      type: "agentMessage" as const,
+      text: " \n",
+      phase: "final_answer" as const,
+      memoryCitation: null,
+    };
+    const scope = { threadId, turnId };
+    const completion = (text: string): ServerNotification => ({
+      method: "item/completed",
+      params: { ...scope, completedAtMs: 2, item: { ...item, text } },
+    });
+    const turn = (text: string): ServerNotification => ({
+      method: "turn/completed",
+      params: {
+        threadId,
+        turn: {
+          id: turnId,
+          status: "completed",
+          items: [{ ...item, text }],
+          itemsView: "full",
+          error: null,
+          startedAt: 1,
+          completedAt: 2,
+          durationMs: 1000,
+        },
+      },
+    });
+    const replyRows = (
+      events = useCodexStore.getState().events[threadId],
+    ) =>
+      buildThreadRows(events).flatMap(
+        ({ item: row }) =>
+          row.kind === "event" &&
+          row.event.method === "item/completed" &&
+          row.event.params.item.type === "agentMessage"
+            ? [row.event.params.item]
+            : [],
+      );
+    store.setStreamingAgentDeltas(threadId, [
+      {
+        method: "item/agentMessage/delta",
+        params: { ...scope, itemId: item.id, delta: "**Already visible**" },
+      },
+    ]);
+    store.addEvent(
+      threadId,
+      method === "item/completed" ? completion(item.text) : turn(item.text),
+    );
+
+    const state = useCodexStore.getState();
+    expect(state.streamingAgentMessages[threadId]).toBeUndefined();
+    const partial = [{ ...item, text: "**Already visible**" }];
+    expect(replyRows()).toMatchObject(partial);
+    const after = state.events[threadId];
+    const emptyHistory = [completion(item.text)];
+    expect(
+      replyRows(mergeThreadHistory(emptyHistory, after, after)),
+    ).toMatchObject(partial);
+    const fullHistory = [completion("Recovered full text")];
+    expect(mergeThreadHistory(fullHistory, [], after)).toEqual(
+      method === "turn/completed" ? [...fullHistory, after.at(-1)] : fullHistory,
+    );
+
+    store.addEvent(
+      threadId,
+      method === "item/completed"
+        ? turn("Final response")
+        : completion("Final response"),
+    );
+    store.addEvent(threadId, completion(item.text));
+    expect(replyRows()).toEqual([{ ...item, text: "Final response" }]);
+  },
+);
+
+it("retains one bounded preview through an empty reply completion", () => {
+  const store = useCodexStore.getState();
+  const scope = { threadId: "preview-thread", turnId: "preview-turn" };
+  const itemId = "long-reply";
+  store.setStreamingAgentDeltas(scope.threadId, [
+    {
+      method: "item/agentMessage/delta",
+      params: {
+        ...scope,
+        itemId,
+        delta: `start${"x".repeat(STREAMING_TEXT_LIMIT)}end`,
+      },
+    },
+  ]);
+  const preview =
+    useCodexStore.getState().streamingAgentMessages[scope.threadId].preview!;
+  store.addEvent(scope.threadId, {
+    method: "item/completed",
+    params: {
+      ...scope,
+      completedAtMs: 1000,
+      item: {
+        id: itemId,
+        type: "agentMessage",
+        text: "",
+        phase: "final_answer",
+        memoryCitation: null,
+      },
+    },
+  });
+  const state = useCodexStore.getState();
+  expect(state.streamingAgentMessages[scope.threadId]).toBeUndefined();
+  expect(state.events[scope.threadId]).toMatchObject([
+    {
+      method: "item/completed",
+      params: {
+        item: {
+          text: materializeStreamingTextPreview(preview),
+          transcriptPartialText: true,
+        },
+      },
+    },
+  ]);
 });
 
 it("keeps token and status metadata out of the transcript while preserving status authority", () => {

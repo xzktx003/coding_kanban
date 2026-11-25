@@ -3,8 +3,7 @@ import type { CommandAction } from "@session/bindings/v2";
 import { getFilename } from "@session/utils/getFilename";
 import { useCodexContentOwner } from "../presentation/ownerContext";
 import { resolveLiteralFilePath } from "../presentation/fileReference";
-import { useEditorStore } from "@session/stores/useEditorStore";
-import { useLayoutStore } from "@session/stores/useLayoutStore";
+import { openWorkspaceFileReference } from "@session/services/openWorkspaceFileReference";
 import { ShellCommand } from "./ShellCommand";
 import type { CommandActionSource } from "../thread/deriveRenderItems";
 
@@ -95,10 +94,7 @@ export const CommandActionItem = ({
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          useEditorStore.getState().revealFile(file, root ?? undefined);
-          const layout = useLayoutStore.getState();
-          layout.setActiveRightPanelTab("files");
-          layout.setRightPanelOpen(true);
+          void openWorkspaceFileReference({ path: file }, root);
         }}
       >
         {displayPath}

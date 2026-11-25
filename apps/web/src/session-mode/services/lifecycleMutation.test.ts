@@ -101,6 +101,31 @@ it("reconciles an unknown review using its exact operation instead of starting a
   });
   expect(JSON.stringify(rows())).not.toContain("private review text");
 });
+it("reads only the captured review receipt even if another view has already settled it", async () => {
+  let operationId = "";
+  const accepted = {
+    threadId: "source", status: "accepted", reviewThreadId: "review-thread",
+    turn: { id: "review-turn", status: "inProgress", items: [] },
+  };
+  mock.post.mockImplementationOnce(async (_path, body) => {
+    operationId = body.operationId;
+    return { ...accepted, operationId };
+  });
+  await lifecycleMutation("review", "source", {
+    delivery: "detached", target: { type: "uncommittedChanges" },
+  });
+  mock.get.mockResolvedValueOnce({ ...accepted, operationId });
+  await expect(lifecycleMutation("review", "source", {}, operationId))
+    .resolves.toMatchObject({ operationId, reviewThreadId: "review-thread", reconciled: true });
+  await expect(lifecycleMutation("review", "another-source", {}, operationId))
+    .rejects.toThrow("没有这条操作回执");
+  await expect(lifecycleMutation("review", "source", {}, "missing-operation"))
+    .rejects.toThrow("没有这条操作回执");
+  await expect(lifecycleMutation("review", "source", {}, ""))
+    .rejects.toThrow("没有这条操作回执");
+  expect(mock.get).toHaveBeenCalledTimes(1);
+  expect(mock.post).toHaveBeenCalledTimes(1);
+});
 it("separate pages' unknown lifecycle targets are saved under independent operation keys", async () => {
   mock.post.mockRejectedValue(new Error("offline"));
   await expect(

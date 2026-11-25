@@ -1,4 +1,5 @@
 import type { ServerNotification } from "../bindings";
+import { agentMessageBodyPriority } from "./agentMessageBody";
 import { normalizeUserMessageEvents } from "./userMessageEvents";
 
 function identity(event: ServerNotification): string {
@@ -39,7 +40,14 @@ export function mergeThreadHistory(
   before: ServerNotification[],
   current: ServerNotification[],
 ): ServerNotification[] {
-  if (before === current) return history;
+  const blankReplies = new Set<string>();
+  for (const event of history)
+    if (
+      event.method === "item/completed" &&
+      agentMessageBodyPriority(event.params.item) === 0
+    )
+      blankReplies.add(identity(event));
+  if (before === current && !blankReplies.size) return history;
   const baseline = new Set(before);
   const changed = new Set(
     current.filter((e) => !baseline.has(e)).map(identity),
@@ -47,7 +55,7 @@ export function mergeThreadHistory(
   const groups = new Map<string, ServerNotification[]>();
   for (const event of current) {
     const id = identity(event);
-    if (!changed.has(id)) continue;
+    if (!changed.has(id) && !blankReplies.has(id)) continue;
     const group = groups.get(id) ?? [];
     group.push(event);
     groups.set(id, group);
@@ -64,20 +72,33 @@ export function mergeThreadHistory(
       continue;
     const id = identity(event);
     const group = groups.get(id);
-    if (
-      !group?.length ||
-      !group.every((e) => e.method === "item/agentMessage/delta")
-    )
-      continue;
-    const text = group
-      .map((e) =>
-        e.method === "item/agentMessage/delta" ? e.params.delta : "",
+    if (!group?.length) continue;
+    const priority = agentMessageBodyPriority(event.params.item);
+    let livePriority: number | undefined;
+    for (const live of group)
+      if (
+        live.method === "item/completed" &&
+        live.params.item.type === "agentMessage"
       )
-      .join("");
-    if (!text.startsWith(event.params.item.text)) {
-      groups.delete(id);
-      changed.delete(id);
+        livePriority = agentMessageBodyPriority(live.params.item);
+    if (livePriority !== undefined) {
+      // A saved final body outranks a local partial, even when the read raced
+      // with the empty completion. An empty read can't erase known text.
+      if (livePriority >= priority && (livePriority > 0 || changed.has(id)))
+        continue;
+    } else if (group.every((e) => e.method === "item/agentMessage/delta")) {
+      const text = group.map((e) => e.params.delta).join("");
+      if (
+        priority === 0
+          ? /\S/.test(text)
+          : text.startsWith(event.params.item.text)
+      )
+        continue;
+    } else if (changed.has(id)) {
+      continue;
     }
+    groups.delete(id);
+    changed.delete(id);
   }
   const emitted = new Set<string>();
   const merged: ServerNotification[] = [];

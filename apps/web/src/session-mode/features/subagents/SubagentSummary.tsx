@@ -1,4 +1,5 @@
 import { UsersRound } from "lucide-react";
+import { Button } from "@session/components/ui/button";
 import { useSubagentFamily } from "./hooks";
 import { closeSubagents, openSubagents } from "./service";
 import { useSubagentStore } from "./store";
@@ -11,31 +12,52 @@ const DONE: ReadonlySet<ChildState> = new Set([
   "stopped",
 ]);
 
-export function SubagentSummary({ root }: { root: string | null }) {
+export function SubagentSummary({
+  root,
+  inMenu = false,
+  onSelect,
+}: {
+  root: string | null;
+  inMenu?: boolean;
+  onSelect?: (wasOpen: boolean) => void;
+}) {
   const { rows, family } = useSubagentFamily(root);
   const open = useSubagentStore((s) => !!root && s.panelRoot === root);
   if (!root) return null;
   const active = rows.filter((row) => !DONE.has(row.state));
   const uncertain =
     !family?.complete || rows.some((row) => row.state === "unknown");
-  // Keep a stable, compact entry in the existing composer toolbar. A failed read
-  // means unknown status, not evidence that a child was started.
+  const status = uncertain ? "待确认" : active.length;
   return (
-    <button
+    <Button
       type="button"
-      className="session-subagent-summary"
-      data-subagent-root={root}
+      variant="ghost"
+      className={
+        inMenu
+          ? "min-h-11 justify-start gap-2 px-2"
+          : "session-subagent-summary"
+      }
       aria-expanded={open}
-      aria-label={`子智能体 · ${uncertain ? "待确认" : active.length}`}
+      aria-label={`子智能体 · ${status}`}
       title={
         open
           ? "收起子智能体"
           : `查看子智能体 · ${uncertain ? "状态待确认" : `${active.length} 个活动中`}`
       }
-      onClick={() => (open ? closeSubagents() : openSubagents(root, null))}
+      onClick={() => {
+        onSelect?.(open);
+        if (open) closeSubagents();
+        else openSubagents(root, null);
+      }}
     >
-      <UsersRound size={14} aria-hidden="true" />
-      <span aria-hidden="true">{uncertain ? "?" : active.length}</span>
-    </button>
+      <UsersRound className={inMenu ? "size-4" : "size-3.5"} aria-hidden="true" />
+      {inMenu && <span className="flex-1 text-left">子智能体</span>}
+      <span
+        aria-hidden="true"
+        className={inMenu ? "text-xs text-muted-foreground" : undefined}
+      >
+        {uncertain && !inMenu ? "?" : status}
+      </span>
+    </Button>
   );
 }

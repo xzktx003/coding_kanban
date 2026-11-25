@@ -1,6 +1,6 @@
 // Ordinary Code Full Access content from original Permissions.Ht/Ut (26.51007).
 // Cyber/ChatGPT/policy branches and native permission admission are outside this dialog.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Dialog,
@@ -11,7 +11,7 @@ import {
 import { openUrl } from "@session/browser-opener";
 import "./native-full-access-confirmation.css";
 
-const FULL_ACCESS_DOCUMENTATION =
+export const CODEX_PERMISSION_DOCUMENTATION =
   "https://developers.openai.com/codex/concepts/sandboxing#how-you-control-it";
 
 // Exact ordinary isCyberModel=false text, including the space before <link>.
@@ -117,12 +117,14 @@ interface NativeFullAccessConfirmationProps {
   open: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  triggerRef: RefObject<HTMLButtonElement | null>;
 }
 
 export function NativeFullAccessConfirmation({
   open,
   onConfirm,
   onCancel,
+  triggerRef,
 }: NativeFullAccessConfirmationProps) {
   const { i18n } = useTranslation("composer");
   // Some existing isolated callers mock only t; keep their defined zh fallback.
@@ -141,7 +143,18 @@ export function NativeFullAccessConfirmation({
   ];
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
-      <DialogContent showCloseButton={false} overlayClassName="session-native-full-access-overlay" className="session-native-full-access-confirmation">
+      <DialogContent
+        showCloseButton={false}
+        overlayClassName="session-native-full-access-overlay"
+        className="session-native-full-access-confirmation"
+        onCloseAutoFocus={(event) => {
+          const trigger = triggerRef.current;
+          if (!trigger?.isConnected || trigger.disabled || trigger.closest("[hidden],[inert]"))
+            return;
+          event.preventDefault();
+          trigger.focus({ preventScroll: true });
+        }}
+      >
         <form className="full-access-form" onSubmit={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -174,7 +187,7 @@ export function NativeFullAccessConfirmation({
           <div className="full-access-section">
             <p className="full-access-risk">
               {text.ordinaryRiskBeforeLink}
-              <button type="button" className="full-access-learn-more" onClick={() => { void openUrl(FULL_ACCESS_DOCUMENTATION); }}>
+              <button type="button" className="full-access-learn-more" onClick={() => { void openUrl(CODEX_PERMISSION_DOCUMENTATION); }}>
                 {text.learnMore}
               </button>
               {text.ordinaryRiskAfterLink}
@@ -198,7 +211,9 @@ export function NativeFullAccessConfirmation({
 }
 
 /** Local resolver semantics match useSessionActionConfirmation; no permission setter lives here. */
-export function useNativeFullAccessConfirmation() {
+export function useNativeFullAccessConfirmation(
+  triggerRef: RefObject<HTMLButtonElement | null>,
+) {
   const [open, setOpen] = useState(false);
   const resolver = useRef<((value: boolean) => void) | null>(null);
   const finish = useCallback((value: boolean) => {
@@ -219,6 +234,13 @@ export function useNativeFullAccessConfirmation() {
   return {
     ask,
     open,
-    confirmation: <NativeFullAccessConfirmation open={open} onConfirm={() => finish(true)} onCancel={() => finish(false)} />,
+    confirmation: (
+      <NativeFullAccessConfirmation
+        open={open}
+        onConfirm={() => finish(true)}
+        onCancel={() => finish(false)}
+        triggerRef={triggerRef}
+      />
+    ),
   };
 }

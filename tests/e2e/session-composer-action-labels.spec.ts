@@ -15,7 +15,7 @@ for (const width of [1440, 390])
         .first();
       const main = page.locator(".session-composer-send");
       await expect(main).toHaveAccessibleName("发送消息");
-      await expect(main).toHaveAttribute("title", "发送消息");
+      await expect(main).not.toHaveAttribute("title");
       await fixture.event("turn/started", "action-label-turn", "inProgress");
       await expect(
         page.getByRole("button", { name: "停止生成", exact: true }),

@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { type ComponentProps, type ReactNode } from "react";
 import { ArrowLeft, X } from "lucide-react";
 import {
   Dialog,
@@ -17,6 +17,7 @@ export function ComposerSheet({
   full = false,
   returnFocus,
   closeLabel,
+  onEscapeKeyDown,
 }: {
   title: string;
   description?: string;
@@ -26,6 +27,7 @@ export function ComposerSheet({
   full?: boolean;
   returnFocus?: () => void;
   closeLabel?: string;
+  onEscapeKeyDown?: ComponentProps<typeof DialogContent>["onEscapeKeyDown"];
 }) {
   const accessibleCloseLabel = closeLabel ?? (full ? "关闭草图编辑器" : "关闭面板");
   useComposerSheetHistory(onClose);
@@ -39,6 +41,7 @@ export function ComposerSheet({
       <DialogContent
         showCloseButton={false}
         className={`session-composer-sheet ${full ? "is-full" : ""}`}
+        onEscapeKeyDown={onEscapeKeyDown}
         onCloseAutoFocus={
           returnFocus
             ? (e) => {

@@ -25,6 +25,7 @@ import { nativeSearchMatches } from "./nativeSearch";
 import { useNativeThreadSearch } from "./useNativeThreadSearch";
 import { downloadThreadMarkdown } from "./service";
 import { threadWorkflowActions, useThreadWorkflowActions } from "./actions";
+import { usePaginationButtonFocus } from "@session/hooks/usePaginationButtonFocus";
 import {
   useAgentInteractionVisible,
   sessionPortalContainer,
@@ -75,10 +76,12 @@ export interface ThreadWorkflowToolbarProps {
   turns: readonly WorkflowTurn[];
   onNavigate: (anchor: WorkflowAnchor) => void;
   onPrepareMatch?: (match: ThreadSearchMatch) => Promise<WorkflowAnchor | null>;
+  onCloseSearch?: () => void;
   title?: string;
   running?: boolean;
   inspection?: boolean;
   historyComplete?: boolean;
+  historyLoadingEarlier?: boolean;
   onLoadEarlier?: () => void | Promise<void>;
 }
 export function ThreadWorkflowToolbar({
@@ -86,8 +89,10 @@ export function ThreadWorkflowToolbar({
   rows,
   onNavigate,
   onPrepareMatch,
+  onCloseSearch,
   title,
   historyComplete = true,
+  historyLoadingEarlier = false,
   onLoadEarlier,
 }: ThreadWorkflowToolbarProps) {
   const { i18n } = useTranslation();
@@ -201,6 +206,24 @@ export function ThreadWorkflowToolbar({
       );
   }, [request, rows, title, threadId, historyComplete, interactionVisible]);
   const input = useRef<HTMLInputElement>(null);
+  const nextMatch = useRef<HTMLButtonElement>(null);
+  const searchBody = useRef<HTMLDivElement>(null);
+  const focusMatchNavigation = useCallback(() => {
+    const next = nextMatch.current;
+    const target = next && !next.disabled ? next : input.current;
+    target?.focus({ preventScroll: true });
+  }, []);
+  const showHistoryScope =
+    nativeSearch.data === null && !nativeSearch.error && !historyComplete;
+  const canLoadEarlier = searchOpen && showHistoryScope && Boolean(onLoadEarlier);
+  const historyPager = usePaginationButtonFocus(
+    canLoadEarlier,
+    focusMatchNavigation,
+  );
+  const resultPager = usePaginationButtonFocus(
+    Boolean(nativeSearch.nextCursor),
+    focusMatchNavigation,
+  );
   useEffect(() => {
     const root = rootRef.current;
     if (
@@ -238,9 +261,69 @@ export function ThreadWorkflowToolbar({
           : nativeSearchMatches(threadId, query.trim(), nativeSearch.data),
     [nativeSearch.error, nativeSearch.data, localMatches, threadId, query],
   );
-  const selected =
-    matches.length && index >= 0 ? Math.min(index, matches.length - 1) : -1;
+  const count = matches.length;
+  const selected = count && index >= 0 ? Math.min(index, count - 1) : -1;
+  const hasQuery = Boolean(query.trim());
+  const searching =
+    !nativeSearch.error &&
+    (nativeSearch.loading ||
+      (nativeSearch.data === null && !nativeSearch.unsupported));
+  const noMatches =
+    count === 0 && !searching && !nativeSearch.nextCursor && !nativeSearch.error;
+  let resultStatus = "";
+  if (hasQuery && !nativeSearch.error) {
+    const englishCount = `${count} ${count === 1 ? "match" : "matches"}`;
+    const partialHistory = nativeSearch.unsupported && !historyComplete;
+    if (searching) {
+      resultStatus = nativeSearch.nextCursor
+        ? label("正在载入更多匹配结果", "Loading more matches")
+        : label("正在查找匹配结果", "Finding matches");
+    } else if (nativeSearch.nextCursor) {
+      resultStatus = label(
+        `已载入 ${count} 条匹配结果，还有更多`,
+        `${englishCount} loaded. More matches available.`,
+      );
+    } else if (noMatches) {
+      resultStatus = partialHistory
+        ? label("已载入的历史没有匹配结果", "No matches in loaded history")
+        : label("没有匹配结果", "No matches");
+    } else {
+      resultStatus = partialHistory
+        ? label(
+            `已载入的历史有 ${count} 条匹配结果`,
+            `${englishCount} in loaded history`,
+          )
+        : label(`共 ${count} 条匹配结果`, englishCount);
+    }
+    if (selected >= 0 && !searching) {
+      resultStatus = label(
+        `第 ${selected + 1} 条匹配。${resultStatus}`,
+        `Match ${selected + 1}. ${resultStatus}`,
+      );
+    }
+  }
   useEffect(() => setIndex(-1), [threadId, query, nativeSearch.data === null]);
+  useLayoutEffect(() => {
+    const body = searchBody.current;
+    if (!searchOpen || !interactionVisible || !body || selected < 0) return;
+    const result = body.querySelector(
+      '.codex-thread-search-results button[aria-current="true"]',
+    );
+    if (!result) return;
+    const reveal = () => {
+      if (!body.clientHeight) return;
+      const top = body.getBoundingClientRect().top;
+      const bottom = top + body.clientHeight;
+      const box = result.getBoundingClientRect();
+      if (box.top < top || box.height > body.clientHeight)
+        body.scrollTop += box.top - top;
+      else if (box.bottom > bottom) body.scrollTop += box.bottom - bottom;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [interactionVisible, searchOpen, selected, threadId]);
   const users = useMemo(
     () => rows.filter((row) => row.role === "user"),
     [rows],
@@ -316,6 +399,10 @@ export function ThreadWorkflowToolbar({
     setIndex(next);
     navigateMatch(matches[next]);
   };
+  const closeSearch = () => {
+    threadWorkflowActions.close(threadId);
+    onCloseSearch?.();
+  };
   useEffect(() => {
     const root = rootRef.current;
     if (
@@ -358,6 +445,17 @@ export function ThreadWorkflowToolbar({
         <section
           className="codex-thread-search"
           aria-label={label("会话内搜索", "Search within conversation")}
+          onKeyDown={(event) => {
+            if (
+              event.key !== "Escape" ||
+              event.nativeEvent.isComposing ||
+              event.nativeEvent.keyCode === 229
+            )
+              return;
+            event.preventDefault();
+            event.stopPropagation();
+            closeSearch();
+          }}
         >
           <div className="codex-thread-search-input">
             <Search aria-hidden size={15} />
@@ -380,20 +478,19 @@ export function ThreadWorkflowToolbar({
                   return;
                 if (event.key === "Enter") {
                   event.preventDefault();
-                  if (query.trim() && matches.length) {
+                  if (hasQuery && count) {
                     move(event.shiftKey ? -1 : 1);
                   }
                 }
-                if (event.key === "Escape") {
-                  event.stopPropagation();
-                  threadWorkflowActions.close(threadId);
-                }
               }}
             />
-            <span role="status">
-              {selected < 0 ? 0 : selected + 1}/{matches.length}
+            <span className="codex-thread-search-count" aria-hidden="true">
+              {selected < 0 ? 0 : selected + 1}/{count}
               {nativeSearch.nextCursor ? "+" : ""}
-              {nativeSearch.loading ? "…" : ""}
+              {hasQuery && searching ? "…" : ""}
+            </span>
+            <span role="status" className="sr-only">
+              {resultStatus}
             </span>
             <button
               type="button"
@@ -404,6 +501,7 @@ export function ThreadWorkflowToolbar({
               <ChevronUp aria-hidden size={16} />
             </button>
             <button
+              ref={nextMatch}
               type="button"
               aria-label={label("下一个搜索结果", "Next match")}
               disabled={!matches.length}
@@ -414,92 +512,116 @@ export function ThreadWorkflowToolbar({
             <button
               type="button"
               aria-label={label("关闭搜索", "Close search")}
-              onClick={() => threadWorkflowActions.close(threadId)}
+              onClick={closeSearch}
             >
               <X aria-hidden size={15} />
             </button>
           </div>
-          {nativeSearch.error && <p role="alert">{nativeSearch.error}</p>}
-          {navigationError && <p role="alert">{navigationError}</p>}
-          {nativeSearch.data === null &&
-            !nativeSearch.error &&
-            !historyComplete && (
+          <div ref={searchBody} className="codex-thread-search-body">
+            {nativeSearch.error && <p role="alert">{nativeSearch.error}</p>}
+            {navigationError && <p role="alert">{navigationError}</p>}
+            {(showHistoryScope || historyPager.mounted) && (
               <div className="codex-thread-history-scope">
-                {label(
-                  "搜索与导出仅包含已载入历史。",
-                  "Search and export include loaded history only.",
-                )}{" "}
-                {onLoadEarlier && (
-                  <button type="button" onClick={() => void onLoadEarlier()}>
+                {showHistoryScope &&
+                  label(
+                    "搜索与导出仅包含已载入历史。",
+                    "Search and export include loaded history only.",
+                  )}{" "}
+                {historyPager.mounted && (
+                  <button
+                    ref={historyPager.ref}
+                    type="button"
+                    aria-disabled={
+                      historyLoadingEarlier || !canLoadEarlier || undefined
+                    }
+                    onClick={() => {
+                      if (canLoadEarlier && !historyLoadingEarlier)
+                        void onLoadEarlier?.();
+                    }}
+                  >
                     {label("载入更早历史", "Load earlier history")}
                   </button>
                 )}
               </div>
             )}
-          {!!query.trim() && (
-            <div className="codex-thread-search-results" role="list">
-              {matches.slice(0, 100).map((match, number) => (
-                <button
-                  key={`${match.turnId}:${match.itemId}:${match.occurrence}`}
-                  type="button"
-                  role="listitem"
-                  className={number === selected ? "selected" : ""}
-                  onClick={() => {
-                    setIndex(number);
-                    navigateMatch(match);
-                  }}
-                >
-                  <span className="codex-thread-match-speaker">
-                    {match.role === "user"
-                      ? label("你", "You")
-                      : match.role === "plan"
-                        ? label("计划", "Plan")
-                        : match.role === "summary"
-                          ? label("公开摘要", "Summary")
-                          : match.role === "assistant"
-                            ? "Codex"
-                            : label("消息", "Message")}
-                  </span>
-                  {match.snippetMatchRange ? (
-                    <span>
-                      {match.preview.slice(0, match.snippetMatchRange.start)}
-                      <mark>
-                        {match.preview.slice(
-                          match.snippetMatchRange.start,
-                          match.snippetMatchRange.end,
-                        )}
-                      </mark>
-                      {match.preview.slice(match.snippetMatchRange.end)}
-                    </span>
-                  ) : (
-                    match.preview
-                  )}
-                </button>
-              ))}
-              {!matches.length &&
-                !nativeSearch.loading &&
-                !nativeSearch.error && (
-                  <p>{label("没有匹配结果", "No matches")}</p>
+            {hasQuery && (
+              <div className="codex-thread-search-results">
+                {count > 0 && (
+                  <ul role="list" aria-label={label("匹配结果", "Search results")}>
+                    {matches.slice(0, 100).map((match, number) => (
+                      <li
+                        key={`${match.turnId}:${match.itemId}:${match.occurrence}`}
+                      >
+                        <button
+                          type="button"
+                          aria-current={
+                            number === selected ? "true" : undefined
+                          }
+                          onClick={() => {
+                            setIndex(number);
+                            navigateMatch(match);
+                          }}
+                        >
+                          <span className="codex-thread-match-speaker">
+                            {match.role === "user"
+                              ? label("你", "You")
+                              : match.role === "plan"
+                                ? label("计划", "Plan")
+                                : match.role === "summary"
+                                  ? label("公开摘要", "Summary")
+                                  : match.role === "assistant"
+                                    ? "Codex"
+                                    : label("消息", "Message")}
+                          </span>
+                          {match.snippetMatchRange ? (
+                            <span>
+                              {match.preview.slice(
+                                0,
+                                match.snippetMatchRange.start,
+                              )}
+                              <mark>
+                                {match.preview.slice(
+                                  match.snippetMatchRange.start,
+                                  match.snippetMatchRange.end,
+                                )}
+                              </mark>
+                              {match.preview.slice(match.snippetMatchRange.end)}
+                            </span>
+                          ) : (
+                            match.preview
+                          )}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
                 )}
-              {matches.length > 100 && (
-                <p>
-                  {label(
-                    "显示前 100 条；使用上/下一个浏览全部结果。",
-                    "Showing first 100; use previous/next to navigate all matches.",
-                  )}
-                </p>
-              )}
-              {nativeSearch.nextCursor && (
-                <button
-                  type="button"
-                  disabled={nativeSearch.loading}
-                  onClick={nativeSearch.loadMore}
-                >
-                  {label("载入更多搜索结果", "Load more matches")}
-                </button>
-              )}
-            </div>
-          )}
+                {noMatches && <p aria-hidden="true">{resultStatus}</p>}
+                {count > 100 && (
+                  <p>
+                    {label(
+                      "显示前 100 条；使用上/下一个浏览全部结果。",
+                      "Showing first 100; use previous/next to navigate all matches.",
+                    )}
+                  </p>
+                )}
+                {resultPager.mounted && (
+                  <button
+                    ref={resultPager.ref}
+                    type="button"
+                    aria-disabled={
+                      nativeSearch.loading || !nativeSearch.nextCursor || undefined
+                    }
+                    onClick={() => {
+                      if (!nativeSearch.loading && nativeSearch.nextCursor)
+                        nativeSearch.loadMore();
+                    }}
+                  >
+                    {label("载入更多搜索结果", "Load more matches")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </section>
       )}
       {usersOpen && (

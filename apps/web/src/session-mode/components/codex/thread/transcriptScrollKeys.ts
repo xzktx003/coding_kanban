@@ -4,9 +4,10 @@ export function isTranscriptScrollKey(event: KeyboardEvent) {
     return false;
   if (
     event.target instanceof Element &&
-    event.target.closest(
-      'input, textarea, [contenteditable]:not([contenteditable="false"])',
-    )
+    (event.target.closest(
+      'input, select, textarea, [contenteditable]:not([contenteditable="false"])',
+    ) ||
+      (event.key === " " && event.target.closest('button, [role="button"]')))
   )
     return false;
   return [

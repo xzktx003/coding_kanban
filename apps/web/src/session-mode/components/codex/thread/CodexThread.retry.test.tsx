@@ -1,35 +1,27 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import type { ComponentType } from "react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { CodexThread } from "./CodexThread";
+import { transcriptRendererStore } from "./transcriptRendererLoader";
 
 const fixture = vi.hoisted(() => ({
   failingThreadId: "retry-thread",
-  rejectNextTranscriptImport: false,
 }));
 
-vi.mock("react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("react")>();
+vi.mock("./transcriptRendererLoader", async () => {
+  const { createStore } = await import("zustand/vanilla");
   return {
-    ...actual,
-    lazy: (load: () => Promise<{ default: ComponentType<any> }>) =>
-      actual.lazy(() => {
-        if (fixture.rejectNextTranscriptImport) {
-          fixture.rejectNextTranscriptImport = false;
-          return Promise.reject(new Error("fixture transcript import error"));
-        }
-        return load();
-      }),
+    transcriptRendererStore: createStore(() => ({
+      Renderer: ({ activeThreadId }: { activeThreadId: string }) => {
+        if (fixture.failingThreadId === activeThreadId)
+          throw new Error("fixture transcript render error");
+        return <div>完整消息加载成功：{activeThreadId}</div>;
+      },
+      failure: null,
+    })),
+    observeTranscriptRenderer: () => {},
   };
 });
 
-vi.mock("./CodexTranscript", () => ({
-  default: ({ activeThreadId }: { activeThreadId: string }) => {
-    if (fixture.failingThreadId === activeThreadId)
-      throw new Error("fixture transcript render error");
-    return <div>完整消息加载成功：{activeThreadId}</div>;
-  },
-}));
 vi.mock("../hooks/useTranscriptVisibility", () => ({
   useTranscriptVisibility: () => ({
     ref: () => {},
@@ -40,7 +32,7 @@ vi.mock("../hooks/useTranscriptVisibility", () => ({
 
 afterEach(() => {
   fixture.failingThreadId = "retry-thread";
-  fixture.rejectNextTranscriptImport = false;
+  transcriptRendererStore.setState(transcriptRendererStore.getInitialState());
   vi.restoreAllMocks();
 });
 
@@ -80,7 +72,7 @@ it("logs the render failure and retries the rich transcript without reloading th
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("recreates the lazy renderer when switching away from a failed thread", async () => {
+it("clears a thread-specific render error after switching threads", async () => {
   const { rerender } = render(<CodexThread threadId="retry-thread" />);
   expect(await screen.findByRole("alert")).toBeTruthy();
 
@@ -93,14 +85,20 @@ it("recreates the lazy renderer when switching away from a failed thread", async
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("retries a rejected lazy import after switching threads", async () => {
+it("mounts the recovered renderer for the thread that is currently open", async () => {
   fixture.failingThreadId = "";
-  fixture.rejectNextTranscriptImport = true;
+  transcriptRendererStore.setState({
+    Renderer: null,
+    failure: "fixture transcript import error",
+  });
   const { rerender } = render(<CodexThread threadId="load-error-thread" />);
 
   expect(await screen.findByRole("alert")).toBeTruthy();
 
   rerender(<CodexThread threadId="healthy-thread" />);
+  act(() => {
+    transcriptRendererStore.setState(transcriptRendererStore.getInitialState());
+  });
 
   expect(
     await screen.findByText("完整消息加载成功：healthy-thread"),
@@ -108,13 +106,16 @@ it("retries a rejected lazy import after switching threads", async () => {
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("keeps refresh and error details available after a rejected lazy import", async () => {
+it("offers an explicit reload with error details after a module failure", async () => {
   fixture.failingThreadId = "";
-  fixture.rejectNextTranscriptImport = true;
+  transcriptRendererStore.setState({
+    Renderer: null,
+    failure: "fixture transcript import error",
+  });
   render(<CodexThread threadId="same-thread-import-error" />);
 
   expect(await screen.findByRole("alert")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "刷新页面" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "刷新并重试完整消息" })).toBeTruthy();
   expect(screen.getByText("查看错误详情")).toBeTruthy();
 });
 
@@ -128,6 +129,6 @@ it("records the inner transcript crash even when the whole-workbench boundary is
   );
   expect(diagnostic.message).toBe("fixture transcript render error");
   expect(diagnostic.mode).toBe("会话正文");
-  expect(diagnostic.componentStack).toContain("default");
+  expect(diagnostic.componentStack).toContain("Renderer");
   expect(diagnostic.visibility).toBe(document.visibilityState);
 });

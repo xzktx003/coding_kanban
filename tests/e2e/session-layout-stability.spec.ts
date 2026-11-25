@@ -101,7 +101,7 @@ for (const width of [1440, 390]) {
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await page.mouse.wheel(0, -500);
       await expect(
-        page.getByRole("button", { name: "Scroll to bottom" }),
+        page.getByRole("button", { name: /回到最新/ }),
       ).toBeVisible();
       await page.waitForTimeout(500);
       const geometry = () =>
@@ -120,12 +120,17 @@ for (const width of [1440, 390]) {
         });
       const before = await geometry();
       const samples = [before];
+      const mobile = width <= 640;
+      const attachment = page.getByRole("button", {
+        name: "附加文件",
+        exact: true,
+      });
+      const subagents = page.getByRole("button", { name: /^子智能体 · / });
+      if (mobile) await attachment.click();
       for (const state of ["http", "none", "incomplete", "none"] as const) {
         failure = state;
         await page.evaluate(() => (window as any).__refreshFamily());
-        await expect(
-          page.locator(".session-subagent-summary"),
-        ).toHaveAccessibleName(
+        await expect(subagents).toHaveAccessibleName(
           state === "none" ? "子智能体 · 0" : "子智能体 · 待确认",
         );
         const after = await geometry();
@@ -138,6 +143,7 @@ for (const width of [1440, 390]) {
         }
         await expect(editor).toHaveText("请保留我的草稿");
       }
+      if (mobile) await page.keyboard.press("Escape");
       let tabsUnavailable = true;
       await page.route("**/api/session/tabs", (route) =>
         tabsUnavailable
@@ -147,7 +153,6 @@ for (const width of [1440, 390]) {
       await page.evaluate(() =>
         window.dispatchEvent(new Event("session-connection-retry")),
       );
-      const mobile = width <= 640;
       if (mobile)
         await page
           .getByRole("button", { name: "更多功能", exact: true })
@@ -179,7 +184,7 @@ for (const width of [1440, 390]) {
       if (mobile) await page.keyboard.press("Escape");
       expect(await geometry()).toEqual(before);
       for (const control of [
-        page.locator(".session-subagent-summary"),
+        mobile ? attachment : subagents,
         page.getByRole("button", { name: "发送消息", exact: true }),
       ]) {
         const rect = (await control.boundingBox())!;

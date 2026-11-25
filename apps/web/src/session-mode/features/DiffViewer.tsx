@@ -32,6 +32,7 @@ interface DiffViewerProps {
   renderAnnotation?: (location: { side: "old" | "new"; line: number }) => ReactNode;
   renderHunkActions?: (hunkIndex: number) => ReactNode;
   wrap?: boolean;
+  previewClose?: ReactNode;
 }
 
 const shouldSkipUnifiedLine = (line: string) =>
@@ -78,11 +79,13 @@ export function DiffViewer({
   renderAnnotation,
   renderHunkActions,
   wrap = false,
+  previewClose,
 }: DiffViewerProps) {
   const tooLarge = native && nativeDiffTooLarge(unifiedDiff ?? "", original, current);
   const inline = native && presentation === "inline";
   const review = native && presentation === "review";
   const preview = native && presentation === "preview";
+  const interactivePreview = preview && previewClose != null;
   const [viewMode, setViewMode] = useState<"old" | "new" | "diff">("diff");
   const { copied, copyError, copyPending, copy: copyText } = useNativeCopyFeedback(
     [original, current, unifiedDiff, displayPath, viewMode, copyScope],
@@ -189,11 +192,53 @@ export function DiffViewer({
       )}
     >
       {copyError && <p role="alert" className="codex-review-selection-summary">复制失败，请允许剪贴板访问后重试。</p>}
-      {preview && <header className="codex-hover-diff-header">
-        <div className="codex-hover-diff-label">{onOpenFile ? <button type="button" title={displayPath} aria-label={`打开 ${displayPath ?? fileName}`} onClick={onOpenFile}>{fileName}</button> : <span title={displayPath}>{fileName}</span>}<span className="codex-change-added">+{addedCount}</span><span className="codex-change-removed">−{removedCount}</span></div>
-        <button type="button" className="codex-hover-diff-copy" aria-label="Copy" title={copied ? "Copied!" : "Copy"} onClick={handleCopy} disabled={copied} aria-busy={copyPending || undefined} aria-disabled={copyPending || undefined}><NativeCommandCopy width="16" height="16"/></button>
-        <DropdownMenu><DropdownMenuTrigger asChild><button type="button" aria-label="预览文件操作" className="codex-hover-diff-menu"><NativeReviewEllipsis/></button></DropdownMenuTrigger><DropdownMenuContent className="codex-review-menu" align="end"><DropdownMenuItem onSelect={handleCopy}>复制补丁</DropdownMenuItem>{VIEW_MODES.map(mode => <DropdownMenuItem key={mode} onSelect={() => setViewMode(mode)}>{mode === "old" ? "查看旧文件片段" : mode === "new" ? "查看新文件片段" : "查看差异"}</DropdownMenuItem>)}<DropdownMenuItem onSelect={() => setCollapsed(value => !value)}>{collapsed ? "展开文件" : "折叠文件"}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
-      </header>}
+      {preview && (
+        <header className="codex-hover-diff-header">
+          <div className="codex-hover-diff-label">
+            {onOpenFile ? (
+              <button type="button" title={displayPath} aria-label={`打开 ${displayPath ?? fileName}`} onClick={onOpenFile}>{fileName}</button>
+            ) : (
+              <span title={displayPath}>{fileName}</span>
+            )}
+            <span className="codex-change-added">+{addedCount}</span>
+            <span className="codex-change-removed">−{removedCount}</span>
+          </div>
+          <button
+            type="button"
+            className="codex-hover-diff-copy"
+            aria-label="Copy"
+            title={copied ? "Copied!" : "Copy"}
+            onClick={() => { if (!copied && !copyPending) handleCopy(); }}
+            disabled={copied && !interactivePreview}
+            aria-busy={copyPending || undefined}
+            aria-disabled={copyPending || copied || undefined}
+          >
+            <NativeCommandCopy width="16" height="16" />
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" aria-label="预览文件操作" className="codex-hover-diff-menu"><NativeReviewEllipsis /></button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="codex-review-menu" align="end">
+              <DropdownMenuItem onSelect={handleCopy}>复制补丁</DropdownMenuItem>
+              {interactivePreview && (
+                <DropdownMenuItem onSelect={() => setLocalWrap((value) => !value)}>
+                  {localWrap ? "关闭自动换行" : "自动换行"}
+                </DropdownMenuItem>
+              )}
+              {VIEW_MODES.map((mode) => (
+                <DropdownMenuItem key={mode} onSelect={() => setViewMode(mode)}>
+                  {mode === "old" ? "查看旧文件片段" : mode === "new" ? "查看新文件片段" : "查看差异"}
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuItem onSelect={() => setCollapsed((value) => !value)}>
+                {collapsed ? "展开文件" : "折叠文件"}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          {previewClose}
+        </header>
+      )}
       {review && <header className="codex-review-file-header">
         <NativeReviewFileIcon path={displayPath}/>
         {onOpenFile ? <button type="button" className="codex-review-file-name" title={displayPath} aria-label={`打开 ${displayPath ?? fileName}`} onClick={onOpenFile}>{fileName}</button> : <span className="codex-review-file-name" title={displayPath}>{fileName}</span>}
@@ -311,7 +356,10 @@ export function DiffViewer({
         </button>
       )}
       {!collapsed && (
-        <div className="font-mono text-sm overflow-auto max-h-[500px] min-w-0">
+        <div className={cn(
+          "font-mono text-sm overflow-auto max-h-[500px] min-w-0",
+          interactivePreview && "codex-file-diff-body",
+        )}>
           {tooLarge ? (
             <div className="codex-diff-too-large" role="status">
               <span>此文件过大，无法在此显示。</span>
@@ -334,6 +382,7 @@ export function DiffViewer({
               renderAnnotation={renderAnnotation}
               renderHunkActions={renderHunkActions}
               wrap={localWrap}
+              scrollLabel={interactivePreview ? "Diff 正文" : undefined}
             />
             : <p className="codex-review-selection-summary">{/^(?:Binary files |GIT binary patch)/m.test(normalizedUnified) ? "二进制文件不显示文本变更块" : /^old mode (\d+)/m.test(normalizedUnified) && /^new mode (\d+)/m.test(normalizedUnified) ? `文件模式：${normalizedUnified.match(/^old mode (\d+)/m)?.[1]} → ${normalizedUnified.match(/^new mode (\d+)/m)?.[1]}` : /^rename from /m.test(normalizedUnified) ? "文件已重命名，内容未变更" : /^new file mode /m.test(normalizedUnified) ? "新增空文件" : /^deleted file mode /m.test(normalizedUnified) ? "空文件已删除" : "没有文本变更块"}</p>
           ) : (

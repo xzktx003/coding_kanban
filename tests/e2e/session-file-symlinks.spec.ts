@@ -14,7 +14,7 @@ import { registerWorkspaceFileRoutes } from "../../apps/server/src/routes/worksp
 import { installSessionUxFixture, seedSessionUx } from "./session-ux-fixture";
 
 for (const width of [1366, 390]) {
-  test(`chat links resolve sibling project symlinks and preserve editable real files (${width}px)`, async ({
+  test(`chat and tool links resolve sibling project symlinks and preserve editable real files (${width}px)`, async ({
     page,
   }) => {
     test.setTimeout(90000);
@@ -41,10 +41,18 @@ for (const width of [1366, 390]) {
       "operators",
       "sparse_attention_select_kv.py",
     );
+    const projectedName = "generated 100%:12.py";
+    const projectedAlias = join(
+      root,
+      "xhquant/backend/xh2a/ir/operators",
+      projectedName,
+    );
+    const projectedActual = join(dir, projectedName);
     await writeFile(
       actual,
       "# isolated operator\ndef select_kv():\n    return 'selected'\n",
     );
+    await writeFile(projectedActual, "# Undisplayed patch source\n");
     await symlink("../xhquanttool/xhquant", join(root, "xhquant"));
     const app = Fastify();
     registerWorkspaceFileRoutes(app, {
@@ -66,6 +74,41 @@ for (const width of [1366, 390]) {
         durationMs: 1000,
         error: null,
         items: [
+          {
+            id: "tool-read",
+            type: "commandExecution",
+            command: "cat sparse_attention_select_kv.py",
+            cwd: root,
+            status: "completed",
+            exitCode: 0,
+            aggregatedOutput: null,
+            commandActions: [
+              {
+                type: "read",
+                command: "cat sparse_attention_select_kv.py",
+                name: "sparse_attention_select_kv.py",
+                path: alias,
+              },
+            ],
+          },
+          {
+            id: "tool-patch",
+            type: "fileChange",
+            status: "completed",
+            changes: [
+              {
+                path: alias,
+                kind: { type: "update", move_path: null },
+                diff: "@@ -2,2 +2,2 @@\n def select_kv():\n-    return 'before'\n+    return 'selected'\n",
+              },
+              {
+                path: projectedAlias,
+                kind: { type: "update", move_path: null },
+                diff: "",
+                transcriptMetadataOnly: true,
+              },
+            ],
+          },
           {
             id: "file-link-answer",
             type: "agentMessage",
@@ -329,6 +372,113 @@ for (const width of [1366, 390]) {
       expect(
         requests.some((r) => r.action === "read" && r.path === alias),
       ).toBe(false);
+      const closeTools = async () => {
+        await page
+          .getByRole("button", { name: "更多功能", exact: true })
+          .click();
+        await page
+          .getByRole("menuitem", { name: "收起工具面板", exact: true })
+          .click();
+      };
+      await closeTools();
+      const work = page.locator(`[data-turn-work="${turn.id}"]`);
+      await work.click();
+      const group = page.locator(
+        `.codex-native-activity-group[data-turn-id="${turn.id}"]`,
+      );
+      await group.locator(".codex-native-activity-disclosure").click();
+      const resolveCount = (path: string) =>
+        requests.filter(
+          (request) =>
+            request.action === "resolve" &&
+            request.root === root &&
+            request.path === path,
+        ).length;
+
+      const beforeRead = resolveCount(alias);
+      await group
+        .getByRole("link", {
+          name: "sparse_attention_select_kv.py",
+          exact: true,
+        })
+        .click();
+      await expect.poll(() => resolveCount(alias)).toBe(beforeRead + 1);
+      await expect
+        .poll(() => editor.evaluate((el) => (el as any).env.editor.getValue()))
+        .toContain("return 'edited'");
+      await closeTools();
+
+      const beforeDiff = resolveCount(alias);
+      await group
+        .getByRole("button", {
+          name: "展开或收起 sparse_attention_select_kv.py Diff",
+          exact: true,
+        })
+        .click();
+      await group
+        .locator('.codex-chat-file-diff .codex-diff-line[data-new-line="3"]')
+        .dblclick();
+      await expect.poll(() => resolveCount(alias)).toBe(beforeDiff + 1);
+      await expect
+        .poll(() =>
+          editor.evaluate(
+            (el) => (el as any).env.editor.getCursorPosition().row,
+          ),
+        )
+        .toBe(2);
+      await closeTools();
+
+      await page
+        .getByRole("button", { name: `查看文件 ${projectedName}`, exact: true })
+        .click();
+      await expect.poll(() => resolveCount(projectedAlias)).toBe(1);
+      await expect
+        .poll(() => editor.evaluate((el) => (el as any).env.editor.getValue()))
+        .toContain("Undisplayed patch source");
+      expect(requests).toContainEqual({
+        action: "read",
+        root: actualRoot,
+        path: projectedActual,
+      });
+      await closeTools();
+      await page
+        .locator(".codex-turn-diff-summary")
+        .getByRole("button", { name: "查看变更", exact: true })
+        .click();
+      const review = page.getByRole("region", {
+        name: "保存的轮次变更",
+        exact: true,
+      });
+      await expect(review).toHaveAttribute("data-owner-thread", "ux-0");
+      const beforeSaved = resolveCount(alias);
+      await review
+        .getByRole("button", {
+          name: /^打开 .*sparse_attention_select_kv\.py$/,
+        })
+        .click();
+      await expect.poll(() => resolveCount(alias)).toBe(beforeSaved + 1);
+      await expect
+        .poll(() => editor.evaluate((el) => (el as any).env.editor.getValue()))
+        .toContain("return 'edited'");
+      await expect
+        .poll(() =>
+          editor.evaluate(
+            (el) => (el as any).env.editor.getCursorPosition().row,
+          ),
+        )
+        .toBe(1);
+      expect(
+        requests.filter(
+          (request) =>
+            request.action === "read" &&
+            [alias, projectedAlias].includes(request.path),
+        ),
+      ).toEqual([]);
+      expect(
+        fixture.calls.filter(({ path }) =>
+          /\/turn\/(start|steer|interrupt)$/.test(path),
+        ),
+      ).toEqual([]);
       await expect(
         page.getByRole("heading", { name: "会话界面加载失败", exact: true }),
       ).toHaveCount(0);

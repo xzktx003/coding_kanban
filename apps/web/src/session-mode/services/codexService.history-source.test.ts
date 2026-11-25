@@ -53,6 +53,48 @@ function changeSource(change: string) {
   });
 }
 
+it.each([false, true])(
+  "preserves a settled history error until an automatic retry succeeds (cached: %s)",
+  async (cached) => {
+    const id = "retrying-history";
+    const snapshot = page(id, "retained transcript");
+    const options = { recent: true, background: true };
+    if (cached) {
+      api.threadRead.mockResolvedValueOnce(snapshot);
+      await codexService.loadThreadHistory(id, undefined, options);
+    }
+    const existingEvents = useCodexStore.getState().events[id];
+    api.threadRead.mockRejectedValueOnce(new Error("history unavailable"));
+    await expect(
+      codexService.loadThreadHistory(id, undefined, options),
+    ).rejects.toThrow("history unavailable");
+
+    let finishRetry!: (response: typeof snapshot) => void;
+    const retryResponse = new Promise<typeof snapshot>((resolve) => {
+      finishRetry = resolve;
+    });
+    api.threadRead.mockReturnValueOnce(retryResponse);
+    const previousReads = api.threadRead.mock.calls.length;
+    const retry = codexService.loadThreadHistory(id, undefined, options);
+    try {
+      await vi.waitFor(() =>
+        expect(api.threadRead).toHaveBeenCalledTimes(previousReads + 1),
+      );
+      const waiting = useCodexStore.getState();
+      expect(waiting.historyErrorMap[id]).toBe("history unavailable");
+      expect(waiting.historyLoadingMap[id]).toBe(false);
+      expect(waiting.events[id]).toBe(existingEvents);
+    } finally {
+      finishRetry(snapshot);
+      await retry;
+    }
+    const recovered = useCodexStore.getState();
+    expect(recovered.historyLoadedMap[id]).toBe(true);
+    expect(recovered.historyErrorMap[id]).toBeUndefined();
+    if (cached) expect(recovered.events[id]).toBe(existingEvents);
+  },
+);
+
 it.each(["endpoint", "token"])(
   "does not publish a held %s history body or mark its revision synchronized",
   async (change) => {

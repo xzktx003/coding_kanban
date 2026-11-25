@@ -50,7 +50,73 @@
 .session-mode .codex-diff-hunk { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .session-mode .codex-diff-hunk > span { overflow: hidden; text-overflow: ellipsis; }
 .session-mode .codex-diff-virtual { max-height: 440px; overflow: auto; contain: layout paint; }
-.session-mode .codex-native-diff-content[data-diff-wrap] .codex-diff-source { white-space: pre-wrap; overflow-wrap: anywhere; }
+.session-mode .codex-native-diff-content[data-diff-wrap] .codex-diff-line {
+  min-width: 0;
+}
+.session-mode .codex-native-diff-content[data-diff-wrap] .codex-diff-source {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.session-mode .codex-file-diff-popover {
+  display: flex;
+  container: file-diff-preview / inline-size;
+  width: min(36rem, var(--radix-popover-content-available-width, calc(100vw - 24px)));
+  max-height: min(30rem, var(--radix-popover-content-available-height, 100dvh));
+  padding: 0;
+  overflow: hidden;
+}
+.session-mode .codex-file-diff-popover .codex-preview-native-diff {
+  width: 100%;
+  min-height: 0;
+}
+.session-mode .codex-file-diff-popover .codex-hover-diff-header {
+  flex-shrink: 0;
+  padding-block: 4px;
+}
+.session-mode .codex-file-diff-popover .codex-file-diff-body {
+  display: flex;
+  min-height: 0;
+  max-height: none;
+  overflow: hidden;
+}
+.session-mode .codex-file-diff-popover .codex-native-diff-content {
+  flex: 1;
+  max-height: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.session-mode .codex-file-diff-popover :is(.codex-hover-diff-copy, .codex-hover-diff-menu, .codex-hover-diff-close) {
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.session-mode .codex-file-diff-popover :is(button, [tabindex]):focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
+}
+@container file-diff-preview (max-width: 340px) {
+  .session-mode .codex-hover-diff-label {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    row-gap: 0;
+  }
+  .session-mode .codex-hover-diff-label > :first-child {
+    grid-column: 1 / -1;
+  }
+}
+@media (pointer: coarse) {
+  .session-mode .codex-turn-diff-summary .codex-turn-diff-preview,
+  .session-mode .codex-file-diff-popover :is(.codex-hover-diff-copy, .codex-hover-diff-menu, .codex-hover-diff-close) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
 .session-mode .codex-review-comment { margin: 6px 8px 6px 38px; padding: 10px 12px; border: 1px solid var(--codex-border, rgba(128,128,128,.2)); border-radius: 12px; background: var(--codex-surface, var(--background)); font-family: var(--codex-chat-font, system-ui); font-size: 13px; line-height: 21px; }
 .session-mode .codex-review-comment > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--codex-muted, var(--muted-foreground)); font-size: 12px; }
 .session-mode .codex-review-comment textarea { display: block; width: 100%; min-height: 72px; margin: 8px 0; resize: vertical; padding: 4px; background: transparent; color: inherit; border: 0; font: inherit; }

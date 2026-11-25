@@ -400,6 +400,7 @@ for (const width of [1440, 390]) {
           .click();
         await composer.getByRole("button", { name: /^执行权限：/ }).click();
         const permissions = page.locator(".session-native-permission-menu");
+        await permissions.getByRole("menuitem", { name: "更多权限", exact: true }).click();
         await expect(
           permissions.getByRole("menuitemradio", { name: /^帮我批准/ }),
         ).toBeDisabled();

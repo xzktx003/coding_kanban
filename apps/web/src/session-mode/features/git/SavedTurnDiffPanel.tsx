@@ -1,10 +1,15 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { reviewOwnerKey, useSavedTurnReviewStore } from "@session/stores/useSavedTurnReviewStore";
-import { useEditorStore, useLayoutStore } from "@session/stores";
+import { useLayoutStore } from "@session/stores";
+import {
+  isSessionInteractionVisible,
+  useSessionInteractionVisible,
+} from "@session/session-dom";
+import { openWorkspaceFileReference } from "@session/services/openWorkspaceFileReference";
 import { getDiffViewerProps } from "@session/components/codex/items/fileChangeLogic";
 import { toRelativePath } from "@session/components/codex/items/fileChangeUtils";
 import { resolveLiteralFilePath } from "@session/components/codex/presentation/fileReference";
-import { nativeDiffLines } from "@session/features/nativeDiffLines";
+import { nativeDiffLines, nativeDiffOpenLine } from "@session/features/nativeDiffLines";
 import { NativeReviewFileDiff } from "./NativeReviewFileDiff";
 import { SavedPatchAction } from "./SavedPatchAction";
 import { NativeReviewFindings } from "./NativeReviewFindings";
@@ -14,7 +19,25 @@ import { NativeReviewFindings } from "./NativeReviewFindings";
 export function SavedTurnDiffPanel() {
   const target = useSavedTurnReviewStore((s) => s.target);
   const findingItems = useSavedTurnReviewStore(s => target ? s.findingItems[reviewOwnerKey(target)] : undefined);
-  const { diffSplitMode, setDiffSplitMode } = useLayoutStore();
+  const {
+    diffSplitMode,
+    setDiffSplitMode,
+    view,
+    isRightPanelOpen,
+    activeRightPanelTab,
+  } = useLayoutStore();
+  const sessionVisible = useSessionInteractionVisible();
+  const reviewVisible =
+    sessionVisible &&
+    view === "agent" &&
+    isRightPanelOpen &&
+    activeRightPanelTab === "diff";
+  const openRevision = useRef(0);
+  useLayoutEffect(() => {
+    return () => {
+      openRevision.current++;
+    };
+  }, [target, reviewVisible]);
   const container = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const card = [
@@ -101,14 +124,26 @@ export function SavedTurnDiffPanel() {
                 : change.path,
               cwd,
             );
-            if (!filePath || !cwd) return;
-            const line = nativeDiffLines("", "", change.diff).find(
-              (row) => !row.separator,
-            )?.lineNumber;
-            useEditorStore
-              .getState()
-              .revealFile(filePath, cwd, location?.line ?? line?.new ?? line?.old ?? 1);
-            useLayoutStore.getState().setActiveRightPanelTab("files");
+            if (!filePath || !cwd || !reviewVisible) return;
+            const revision = openRevision.current;
+            void openWorkspaceFileReference(
+              {
+                path: filePath,
+                line: location?.line ?? nativeDiffOpenLine(change.diff),
+              },
+              cwd,
+              undefined,
+              () => {
+                const panel = useLayoutStore.getState();
+                return (
+                  revision === openRevision.current &&
+                  isSessionInteractionVisible() &&
+                  panel.view === "agent" &&
+                  panel.isRightPanelOpen &&
+                  panel.activeRightPanelTab === "diff"
+                );
+              },
+            );
           };
           return (
             <article key={change.path} data-review-path={change.path}>

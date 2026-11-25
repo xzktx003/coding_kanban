@@ -234,6 +234,17 @@ for (const width of [1440, 390]) test.describe(`R26 ordinary Full Access ${width
         });
         await page.goto("/?mode=session&view=agent", { waitUntil: "domcontentloaded" });
         await page.locator(MAIN).locator(EDITOR).first().waitFor();
+        // The initial account response resets settings for the resolved scope.
+        await expect.poll(() => page.evaluate(async () => {
+          const path = "/src/session-mode/components/codex/stores/useCodexStore.ts";
+          const mounted = performance.getEntriesByType("resource").findLast(
+            (entry) => new URL(entry.name).pathname === path,
+          )?.name;
+          if (!mounted) return false;
+          const { useCodexStore } = await import(mounted);
+          const state = useCodexStore.getState();
+          return state.hasAccount === true && state.account?.type === "chatgpt";
+        }), { message: "the isolated account scope is resolved before seeding settings" }).toBe(true);
         // Initial fixture hydration only, completed before admission/user input.
         await seedSessionUx(page, 2);
         const initialized = await initialize(page, { model: MODEL, effort: "medium" });
@@ -319,6 +330,7 @@ for (const width of [1440, 390]) test.describe(`R26 ordinary Full Access ${width
         await assertEditors("first-dialog-settled", surface === "expanded"); await shot("first-dialog-settled");
         phase = "cancel"; await dialog.getByRole("button", { name: "取消", exact: true }).click(); actions.push({ input: "cancel.click" });
         await dialog.waitFor({ state: "detached" });
+        await expect(trigger).toBeFocused({ timeout: 2000 });
         assertProtected(await record("after-cancel"), baseline, owners.owner, draft); await assertEditors("after-cancel", surface === "expanded");
         if (surface === "expanded") await expect(sheet).toHaveCount(1);
         await shot("after-cancel");
@@ -334,6 +346,8 @@ for (const width of [1440, 390]) test.describe(`R26 ordinary Full Access ${width
         actions.push({ input: "real Tab from owner editor", tabs, reachedTrigger }); expect(reachedTrigger).toBe(true);
         await page.keyboard.press("ArrowDown"); menu = page.locator('.session-native-permission-menu[role="menu"]');
         await expect(menu).toHaveCount(1); await expect(menu).toBeVisible(); await settle(page); await page.keyboard.press("Home");
+        await expect(menu.getByRole("menuitem", { name: "了解更多", exact: true })).toBeFocused();
+        await page.keyboard.press("ArrowDown");
         const enabledRadios = menu.locator('[role="menuitemradio"]:not([disabled]):not([data-disabled]):not([aria-disabled="true"])');
         await expect(enabledRadios.first()).toBeFocused();
         const fullKeyboardRow = menu.getByRole("menuitemradio", { name: /完全访问权限/ });
@@ -369,6 +383,7 @@ for (const width of [1440, 390]) test.describe(`R26 ordinary Full Access ${width
         await shot("reopened-dialog");
         phase = "escape"; await page.keyboard.press("Escape"); actions.push({ input: "dialog Escape" });
         await dialog.waitFor({ state: "detached" });
+        await expect(trigger).toBeFocused({ timeout: 2000 });
         assertProtected(await record("after-escape"), baseline, owners.owner, draft); await assertEditors("after-escape", surface === "expanded");
         if (surface === "expanded") {
           await expect(sheet).toHaveCount(1);

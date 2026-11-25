@@ -1,5 +1,8 @@
 import { authHeaders, buildUrl } from "@session/hooks/runtime";
-import { captureCodexOperationScope, isCodexOperationScopeCurrent } from "./codexOperationScope";
+import {
+  captureCodexOperationScope,
+  isCodexOperationScopeCurrent,
+} from "./codexOperationScope";
 import { toast } from "sonner";
 import { useEditorStore } from "@session/stores/useEditorStore";
 import { useLayoutStore } from "@session/stores/useLayoutStore";
@@ -12,23 +15,34 @@ export async function openWorkspaceFileReference(
   reference: { path: string; line?: number; column?: number; endLine?: number },
   root?: string | null,
   onOpened?: (target: { root: string; path: string }) => void,
+  isOriginCurrent?: () => boolean,
 ): Promise<boolean> {
   const own = ++navigationRevision;
-  const scope=captureCodexOperationScope(),identity=JSON.stringify([buildUrl("/workspace-files/resolve"),authHeaders()]);
+  const scope = captureCodexOperationScope();
+  const identity = JSON.stringify([
+    buildUrl("/workspace-files/resolve"),
+    authHeaders(),
+  ]);
   const before = useEditorStore.getState();
   const stillCurrent = () => {
     const current = useEditorStore.getState();
     return (
       own === navigationRevision &&
-      isCodexOperationScopeCurrent(scope) && identity===JSON.stringify([buildUrl("/workspace-files/resolve"),authHeaders()]) &&
+      isCodexOperationScopeCurrent(scope) &&
+      identity ===
+        JSON.stringify([buildUrl("/workspace-files/resolve"), authHeaders()]) &&
       current.activeFile === before.activeFile &&
-      current.revealLocation === before.revealLocation
+      current.revealLocation === before.revealLocation &&
+      (isOriginCurrent?.() ?? true)
     );
   };
   try {
     const ownerRoot = root || (reference.path.startsWith("/") ? "/" : null);
     if (!ownerRoot) throw new Error("无法确定文件所属项目，请先选择项目");
-    const target = await resolveWorkspaceFileReference(ownerRoot, reference.path);
+    const target = await resolveWorkspaceFileReference(
+      ownerRoot,
+      reference.path,
+    );
     if (!stillCurrent()) return false;
     if (
       !target ||

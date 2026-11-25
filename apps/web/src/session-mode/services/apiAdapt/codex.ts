@@ -339,7 +339,7 @@ export async function threadRead(
   if (params.recent) {
     try {
       let cursor = params.cursor ?? null;
-      const seen = new Set<string>();
+      const seen = new Set(cursor ? [cursor] : []);
       const turns: ThreadReadResponse["thread"]["turns"] = [];
       let pagesRead = 0;
       let boundedCursor: string | null | undefined;
@@ -374,6 +374,13 @@ export async function threadRead(
           (page.nextCursor != null && typeof page.nextCursor !== "string")
         )
           throw new Error("Invalid recent history page");
+        // A single manual page must advance too. Validate before publishing
+        // any rows or pinning a memory window, so Retry keeps the same cursor.
+        if (page.nextCursor) {
+          if (seen.has(page.nextCursor))
+            throw new Error("历史分页返回重复游标，请重试。");
+          seen.add(page.nextCursor);
+        }
         pagesRead += 1;
         boundedCursor ??= page.nextCursor;
         turns.push(...page.data);
@@ -394,8 +401,6 @@ export async function threadRead(
           !cursor
         )
           break;
-        if (seen.has(cursor)) throw new Error("Repeated recent history cursor");
-        seen.add(cursor);
       } while (cursor);
       if (params.cursor)
         pinMemoryHistoryPage(

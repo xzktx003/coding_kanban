@@ -1,6 +1,6 @@
 import { useTranscriptInspection } from "../thread/inspection";
-import { ArrowRight, Eye } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { ArrowRight, Eye, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useIsMobile } from "@session/hooks/use-mobile";
 import { useTranslation } from "react-i18next";
 import { Button } from "@session/components/ui/button";
@@ -9,6 +9,12 @@ import {
   HoverCardContent,
   HoverCardTrigger,
 } from "@session/components/ui/hover-card";
+import {
+  Popover,
+  PopoverClose,
+  PopoverContent,
+  PopoverTrigger,
+} from "@session/components/ui/popover";
 import { DiffViewer } from "@session/features/DiffViewer";
 import type { SavedPatchBatch } from "@agent-orchestrator/shared";
 import { SavedPatchAction } from "@session/features/git/SavedPatchAction";
@@ -19,7 +25,7 @@ import { isTranscriptMetadataOnly } from "../presentation/transcriptMetadata";
 import { TranscriptDetailsNotice } from "./TranscriptDetailsNotice";
 import { toRelativePath, useOpenReviewTab } from "./fileChangeUtils";
 import { getFilename } from "@session/utils/getFilename";
-import { useEditorStore, useLayoutStore } from "@session/stores";
+import { openWorkspaceFileReference } from "@session/services/openWorkspaceFileReference";
 import { resolveLiteralFilePath } from "../presentation/fileReference";
 import { NativeTurnDiffIcon } from "@session/features/git/NativeReviewIcons";
 import "@session/features/git/review-native.css";
@@ -30,6 +36,29 @@ type ThreadFileChangesSummaryProps = {
   turnId?: string;
   batches?: SavedPatchBatch[];
 };
+
+function FileDiffPreview({
+  change,
+  path,
+  close,
+}: {
+  change: AggregatedFileChange;
+  path: string;
+  close?: ReactNode;
+}) {
+  return (
+    <DiffViewer
+      native
+      presentation="preview"
+      {...getDiffViewerProps(change)}
+      displayPath={path}
+      isCollapsed={false}
+      className={close ? undefined : "max-h-96"}
+      wrap={Boolean(close)}
+      previewClose={close}
+    />
+  );
+}
 
 /**
  * Compact turn-diff summary shown inline in CodexThread. Deliberately does
@@ -56,9 +85,7 @@ export const ThreadFileChangesSummary = ({
   const openSource = (change: AggregatedFileChange) => {
     const path = sourcePath(change);
     if (!path || !cwd) return;
-    useEditorStore.getState().revealFile(path, cwd);
-    useLayoutStore.getState().setActiveRightPanelTab("files");
-    useLayoutStore.getState().setRightPanelOpen(true);
+    void openWorkspaceFileReference({ path }, cwd);
   };
   const unloaded = changes.some(isTranscriptMetadataOnly);
   const metadataOnly =
@@ -79,12 +106,72 @@ export const ThreadFileChangesSummary = ({
         }
       : undefined,
   );
+  const [hoverPath, setHoverPath] = useState<string | null>(null);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const previewDismissed = useRef(false);
   const openReview = (path?: string) => {
     previewDismissed.current = true;
+    setHoverPath(null);
     setPreviewPath(null);
     openReviewTab(path);
+  };
+  const changeHover = (path: string, open: boolean) => {
+    setHoverPath((current) =>
+      open && !previewDismissed.current && !previewPath
+        ? path
+        : current === path ? null : current,
+    );
+  };
+  const previewButton = (change: AggregatedFileChange) => {
+    const path = toRelativePath(change.path, cwd);
+    return (
+      <Popover
+        open={previewPath === change.path}
+        onOpenChange={(open) => {
+          if (open) {
+            previewDismissed.current = true;
+            setHoverPath(null);
+          }
+          setPreviewPath((current) =>
+            open ? change.path : current === change.path ? null : current,
+          );
+        }}
+      >
+        <PopoverTrigger asChild>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            className="codex-turn-diff-preview"
+            aria-label={`预览 ${path} Diff`}
+          >
+            <Eye size={14} />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent
+          align="end"
+          collisionPadding={12}
+          className="codex-file-preview codex-file-diff-popover"
+          aria-label={`${path} Diff 预览`}
+        >
+          <FileDiffPreview
+            change={change}
+            path={path}
+            close={
+              <PopoverClose asChild>
+                <button
+                  type="button"
+                  className="codex-hover-diff-close"
+                  aria-label="关闭 Diff 预览"
+                >
+                  <X size={16} />
+                </button>
+              </PopoverClose>
+            }
+          />
+        </PopoverContent>
+      </Popover>
+    );
   };
   const mobile = useIsMobile();
   const scrollable = changes.length > (mobile ? 4 : 6);
@@ -175,14 +262,7 @@ export const ThreadFileChangesSummary = ({
   );
   const preview = single && !isTranscriptMetadataOnly(single) && (
     <HoverCardContent className="codex-file-preview w-[36rem] max-w-[80vw] p-0 overflow-hidden">
-      <DiffViewer
-        native
-        presentation="preview"
-        {...getDiffViewerProps(single)}
-        displayPath={toRelativePath(single.path, cwd)}
-        isCollapsed={false}
-        className="max-h-96"
-      />
+      <FileDiffPreview change={single} path={toRelativePath(single.path, cwd)} />
     </HoverCardContent>
   );
 
@@ -201,46 +281,30 @@ export const ThreadFileChangesSummary = ({
         {metadataOnly ? (
           <div className="codex-turn-diff-title">{titleContent}</div>
         ) : single ? (
-          <HoverCard
-            openDelay={200}
-            open={previewPath === single.path}
-            onOpenChange={(open) =>
-              setPreviewPath(
-                open && !previewDismissed.current ? single.path : null,
-              )
-            }
-          >
-            <HoverCardTrigger asChild>
-              <button
-                type="button"
-                className="codex-turn-diff-title"
-                aria-label={toRelativePath(single.path, cwd)}
-                title={toRelativePath(single.path, cwd)}
-                onPointerLeave={() => {
-                  previewDismissed.current = false;
-                }}
-                onClick={() => openReview(single.path)}
-              >
-                {titleContent}
-              </button>
-            </HoverCardTrigger>
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              className="codex-turn-diff-preview"
-              aria-label={`预览 ${toRelativePath(single.path, cwd)} Diff`}
-              onClick={() => {
-                previewDismissed.current = false;
-                setPreviewPath((value) =>
-                  value === single.path ? null : single.path,
-                );
-              }}
+          <>
+            <HoverCard
+              openDelay={200}
+              open={!previewPath && hoverPath === single.path}
+              onOpenChange={(open) => changeHover(single.path, open)}
             >
-              <Eye size={14} />
-            </Button>
-            {preview}
-          </HoverCard>
+              <HoverCardTrigger asChild>
+                <button
+                  type="button"
+                  className="codex-turn-diff-title"
+                  aria-label={toRelativePath(single.path, cwd)}
+                  title={toRelativePath(single.path, cwd)}
+                  onPointerLeave={() => {
+                    previewDismissed.current = false;
+                  }}
+                  onClick={() => openReview(single.path)}
+                >
+                  {titleContent}
+                </button>
+              </HoverCardTrigger>
+              {preview}
+            </HoverCard>
+            {previewButton(single)}
+          </>
         ) : (
           <button
             type="button"
@@ -324,12 +388,8 @@ export const ThreadFileChangesSummary = ({
               >
                 <HoverCard
                   openDelay={200}
-                  open={previewPath === change.path}
-                  onOpenChange={(open) =>
-                    setPreviewPath(
-                      open && !previewDismissed.current ? change.path : null,
-                    )
-                  }
+                  open={!previewPath && hoverPath === change.path}
+                  onOpenChange={(open) => changeHover(change.path, open)}
                 >
                   <HoverCardTrigger asChild>
                     <button
@@ -347,31 +407,14 @@ export const ThreadFileChangesSummary = ({
                       {stats(change.addedCount, change.removedCount)}
                     </button>
                   </HoverCardTrigger>
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={`预览 ${toRelativePath(change.path, cwd)} Diff`}
-                    onClick={() => {
-                      previewDismissed.current = false;
-                      setPreviewPath((value) =>
-                        value === change.path ? null : change.path,
-                      );
-                    }}
-                  >
-                    <Eye size={14} />
-                  </Button>
                   <HoverCardContent className="codex-file-preview w-[36rem] max-w-[80vw] p-0 overflow-hidden">
-                    <DiffViewer
-                      native
-                      presentation="preview"
-                      {...getDiffViewerProps(change)}
-                      displayPath={toRelativePath(change.path, cwd)}
-                      isCollapsed={false}
-                      className="max-h-96"
+                    <FileDiffPreview
+                      change={change}
+                      path={toRelativePath(change.path, cwd)}
                     />
                   </HoverCardContent>
                 </HoverCard>
+                {previewButton(change)}
                 <SavedPatchAction
                   threadId={threadId}
                   turnId={turnId}

@@ -67,6 +67,59 @@ export function findTranscriptMatchRange(
   return null;
 }
 
+function searchScrollDelta(
+  start: number,
+  end: number,
+  viewportStart: number,
+  viewportSize: number,
+): number {
+  if (start >= viewportStart && end <= viewportStart + viewportSize) return 0;
+  return start - viewportStart - Math.max(0, (viewportSize - (end - start)) / 2);
+}
+
+/** Reveal laid-out text in its transcript, including wide code blocks and tables. */
+export function revealTranscriptMatch(
+  range: Range,
+  viewport: HTMLElement,
+): boolean {
+  const start = range.startContainer.parentElement;
+  if (!viewport.clientHeight || !viewport.contains(start)) return false;
+  const bounds = range.getBoundingClientRect();
+  const match =
+    bounds.height <= viewport.clientHeight
+      ? bounds
+      : Array.from(range.getClientRects()).find(
+          (rect) => rect.width > 0 && rect.height > 0,
+        );
+  if (!match || match.height <= 0 || match.width <= 0) return false;
+
+  const scroller = start?.closest<HTMLElement>(
+    "pre[data-streamdown='code-block-body'], .codex-native-table-scroller",
+  );
+  if (
+    scroller &&
+    viewport.contains(scroller) &&
+    scroller.clientWidth > 0 &&
+    scroller.scrollWidth > scroller.clientWidth
+  ) {
+    const left = scroller.getBoundingClientRect().left + scroller.clientLeft;
+    scroller.scrollLeft += searchScrollDelta(
+      match.left,
+      match.right,
+      left,
+      scroller.clientWidth,
+    );
+  }
+  const top = viewport.getBoundingClientRect().top + viewport.clientTop;
+  viewport.scrollTop += searchScrollDelta(
+    match.top,
+    match.bottom,
+    top,
+    viewport.clientHeight,
+  );
+  return true;
+}
+
 // Multiple visible split panes can each own one highlight; cleanup removes only its owner's range.
 const owners = new Map<Element, Range>();
 export function setTranscriptSearchHighlight(

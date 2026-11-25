@@ -1,4 +1,10 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type Route,
+} from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";
 import { installSessionUxFixture, seedSessionUx } from "./session-ux-fixture";
 const sourceId = "ux-0";
@@ -140,6 +146,642 @@ async function menu(page: Page, label: string) {
   await conversation.click();
   await page.getByRole("menuitem", { name: label, exact: true }).click();
 }
+
+for (const width of [390, 1280]) {
+  test.describe(`search result accessibility at ${width}px`, () => {
+    const touch = width === 390;
+    test.use({
+      viewport: { width, height: 840 },
+      hasTouch: touch,
+      isMobile: touch,
+    });
+
+    test("exposes each result as an actionable button and reports the current hit", async ({
+      page,
+      browserName,
+    }, info) => {
+      const fixture = await installSessionUxFixture(page, 2);
+      const turns = history(4);
+      fixture.threads[0].turns = turns;
+      await page.goto("/?mode=session");
+      const editor = page
+        .locator(".session-codex-composer [contenteditable=true]")
+        .first();
+      await editor.waitFor();
+      await seedSessionUx(page, 2);
+      await configure(page, turns, "dark");
+      await menu(page, "查找聊天");
+
+      const panel = page.getByRole("region", { name: "会话内搜索" });
+      const input = panel.getByRole("textbox", { name: "搜索会话正文" });
+      const status = panel.getByRole("status");
+      const results = panel.getByRole("list", { name: "匹配结果" });
+      await input.fill("native request");
+      await expect(results.getByRole("listitem")).toHaveCount(3);
+      await writeFile(
+        info.outputPath("results-aria.yaml"),
+        await results.ariaSnapshot(),
+      );
+      await expect(results.getByRole("button")).toHaveCount(3);
+      await expect(status).toHaveText("共 3 条匹配结果");
+
+      const second = results
+        .getByRole("listitem")
+        .nth(1)
+        .getByRole("button", { name: /用户消息 2 native request/ });
+      if (touch) await second.tap();
+      else {
+        await expect(input).toBeFocused();
+        for (let step = 0; step < 5; step++) await page.keyboard.press("Tab");
+        await expect(second).toBeFocused();
+        await page.keyboard.press("Space");
+      }
+      await expect(second).toHaveAttribute("aria-current", "true");
+      await expect(results.locator('[aria-current="true"]')).toHaveCount(1);
+      await expect(status).toHaveText("第 2 条匹配。共 3 条匹配结果");
+      if (!touch) await expect(second).toBeFocused();
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const [range] = [
+              ...(CSS.highlights.get("codex-thread-search-active") ?? []),
+            ];
+            return range instanceof Range
+              ? range.startContainer.parentElement
+                  ?.closest("[data-owner-turn]")
+                  ?.getAttribute("data-owner-turn")
+              : null;
+          }),
+        )
+        .toBe("turn-2");
+      await writeFile(
+        info.outputPath("selected-result-aria.yaml"),
+        await panel.ariaSnapshot(),
+      );
+      if (browserName === "chromium") {
+        const accessibility = await page.context().newCDPSession(page);
+        try {
+          const { nodes } = await accessibility.send("Accessibility.getFullAXTree");
+          const announcement = nodes.find(
+            (node) => node.name?.value === "第 2 条匹配。共 3 条匹配结果",
+          );
+          const liveRegion = nodes.find(
+            (node) =>
+              node.role?.value === "status" &&
+              node.childIds?.includes(announcement?.nodeId ?? ""),
+          );
+          expect(liveRegion?.properties).toContainEqual(
+            expect.objectContaining({
+              name: "live",
+              value: expect.objectContaining({ value: "polite" }),
+            }),
+          );
+        } finally {
+          await accessibility.detach();
+        }
+      }
+
+      await input.fill("no text matches this query");
+      await expect(status).toHaveText("没有匹配结果");
+      await expect(results).toHaveCount(0);
+      await expect(
+        panel.getByRole("button", { name: "下一个搜索结果" }),
+      ).toBeDisabled();
+      await input.fill("");
+      await expect(status).toBeEmpty();
+      await input.press("Escape");
+      await expect(
+        page.getByRole("region", { name: "对话", exact: true }),
+      ).toBeFocused();
+      await expect(editor).toHaveText("Detached draft stays intact");
+      expect(
+        fixture.calls.filter(({ path }) =>
+          /\/turn\/(start|steer|interrupt)$|\/thread\/resume$/.test(path),
+        ),
+      ).toEqual([]);
+    });
+  });
+}
+
+for (const profile of [
+  { width: 1280, changeFocus: false },
+  { width: 390, changeFocus: true },
+]) {
+  test.describe(`keyboard paging search results at ${profile.width}px`, () => {
+    const touch = profile.width === 390;
+    test.use({
+      viewport: { width: profile.width, height: 840 },
+      hasTouch: touch,
+      isMobile: touch,
+    });
+
+    test("retains focus during a final results page", async ({ page }) => {
+      const fixture = await installSessionUxFixture(page, 2);
+      const turns = history(4);
+      fixture.threads[0].turns = turns;
+      await page.goto("/?mode=session");
+      const editor = page
+        .locator(".session-codex-composer [contenteditable=true]")
+        .first();
+      await editor.waitFor();
+      await seedSessionUx(page, 2);
+      await configure(page, turns, "dark");
+
+      let finishPage!: () => void;
+      const pendingPage = new Promise<void>((resolve) => (finishPage = resolve));
+      const cursors: Array<string | undefined> = [];
+      await page.route(
+        "**/api/codex/thread/search-occurrences",
+        async (route) => {
+          const { cursor } = route.request().postDataJSON();
+          cursors.push(cursor);
+          if (cursor) await pendingPage;
+          const index = cursor ? 2 : 1;
+          await route.fulfill({
+            json: {
+              data: [
+                {
+                  turnId: `turn-${index}`,
+                  itemId: `user-${index}`,
+                  snippet: `用户消息 ${index} native request`,
+                  snippetMatchRange: { start: 7, end: 21 },
+                  turnCursor: `turn-cursor-${index}`,
+                },
+              ],
+              nextCursor: cursor ? null : "final-results-page",
+            },
+          });
+        },
+      );
+      try {
+        await menu(page, "查找聊天");
+        const panel = page.getByRole("region", { name: "会话内搜索" });
+        const input = panel.getByRole("textbox", { name: "搜索会话正文" });
+        const first = panel.getByRole("button", {
+          name: /用户消息 1 native request/,
+        });
+        const loadMore = panel.getByRole("button", { name: "载入更多搜索结果" });
+        await input.fill("native request");
+        await expect(loadMore).toBeEnabled();
+        await first.focus();
+        await page.keyboard.press("Tab");
+        await expect(loadMore).toBeFocused();
+        await page.keyboard.press("Space");
+        await expect
+          .poll(() => cursors)
+          .toEqual([undefined, "final-results-page"]);
+        await expect(loadMore).toBeFocused();
+        await expect(loadMore).toBeDisabled();
+        await page.keyboard.press("Enter");
+
+        if (profile.changeFocus) {
+          await page.keyboard.press("Shift+Tab");
+          await expect(first).toBeFocused();
+        }
+        finishPage();
+        await expect(panel.getByRole("status")).toHaveText("共 2 条匹配结果");
+        await expect(loadMore).toHaveCount(0);
+        await expect(
+          profile.changeFocus
+            ? first
+            : panel.getByRole("button", { name: "下一个搜索结果" }),
+        ).toBeFocused();
+        expect(cursors).toEqual([undefined, "final-results-page"]);
+        await expect(editor).toHaveText("Detached draft stays intact");
+        expect(
+          fixture.calls.filter(({ path }) =>
+            /\/turn\/(start|steer|interrupt)$|\/thread\/resume$/.test(path),
+          ),
+        ).toEqual([]);
+      } finally {
+        finishPage();
+      }
+    });
+  });
+}
+
+test("search keeps keyboard focus while loading fallback history", async ({
+  page,
+}) => {
+  const fixture = await installSessionUxFixture(page, 2);
+  const turns = history(5);
+  fixture.threads[0].turns = turns.slice(-3);
+  await page.goto("/?mode=session");
+  const editor = page
+    .locator(".session-codex-composer [contenteditable=true]")
+    .first();
+  await editor.waitFor();
+  await seedSessionUx(page, 2);
+  await configure(page, turns.slice(-3), "dark");
+  await page.evaluate(async () => {
+    const path = "/src/session-mode/stores/useSessionSyncStore.ts";
+    const { useSessionSyncStore } = await import(
+      performance.getEntriesByType("resource").findLast(
+        (entry) => new URL(entry.name).pathname === path,
+      )?.name ?? path
+    );
+    useSessionSyncStore.setState({ cursors: { "ux-0": "search-final-history" } });
+  });
+
+  let finishPage!: () => void;
+  const pendingPage = new Promise<void>((resolve) => (finishPage = resolve));
+  let reads = 0;
+  await page.route("**/api/codex/thread/turns/list**", async (route) => {
+    if (route.request().postDataJSON()?.cursor !== "search-final-history")
+      return route.fallback();
+    reads++;
+    await pendingPage;
+    await route.fulfill({ json: { data: turns.slice(0, 2), nextCursor: null } });
+  });
+  try {
+    await menu(page, "查找聊天");
+    const panel = page.getByRole("region", { name: "会话内搜索" });
+    const input = panel.getByRole("textbox", { name: "搜索会话正文" });
+    const earlier = panel.getByRole("button", { name: "载入更早历史" });
+    await input.fill("native request");
+    await expect(panel.getByRole("status")).toHaveText(
+      "已载入的历史有 3 条匹配结果",
+    );
+    await panel.getByRole("button", { name: "关闭搜索" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(earlier).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => reads).toBe(1);
+    await expect(earlier).toBeFocused();
+    await expect(earlier).toBeDisabled();
+    await page.keyboard.press("Space");
+
+    finishPage();
+    await expect(panel.getByRole("status")).toHaveText("共 4 条匹配结果");
+    await expect(earlier).toHaveCount(0);
+    await expect(
+      panel.getByRole("button", { name: "下一个搜索结果" }),
+    ).toBeFocused();
+    expect(reads).toBe(1);
+    await expect(editor).toHaveText("Detached draft stays intact");
+    expect(
+      fixture.calls.filter(({ path }) =>
+        /\/turn\/(start|steer|interrupt)$|\/thread\/resume$/.test(path),
+      ),
+    ).toEqual([]);
+  } finally {
+    finishPage();
+  }
+});
+
+test.describe("find with the touch keyboard open", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  for (const profile of [
+    { width: 320, visualViewportOffset: 24 },
+    { width: 390, visualViewportOffset: 0 },
+    { width: 700, visualViewportOffset: null },
+  ]) {
+    test(`keeps navigation and the matched message in view at ${profile.width}px`, async ({
+      page,
+    }, info) => {
+      const fixture = await installSessionUxFixture(page, 2);
+      const turns = history();
+      fixture.threads[0].turns = turns;
+      await page.setViewportSize({ width: profile.width, height: 844 });
+      await page.goto("/?mode=session");
+      const editor = page
+        .locator(".session-codex-composer [contenteditable=true]")
+        .first();
+      await editor.waitFor();
+      await seedSessionUx(page, 2);
+      await configure(page, turns, "dark");
+      await menu(page, "查找聊天");
+
+      const panel = page.getByRole("region", { name: "会话内搜索" });
+      const input = panel.getByRole("textbox", { name: "搜索会话正文" });
+      const close = panel.getByRole("button", { name: "关闭搜索", exact: true });
+      const matches = panel.locator(".codex-thread-search-results button");
+      const counter = panel.locator(".codex-thread-search-count");
+      const transcript = page.getByRole("region", { name: "对话", exact: true });
+      await input.tap();
+      await input.fill("native request");
+      await expect(matches).toHaveCount(59);
+      if (profile.visualViewportOffset !== null) {
+        await page.evaluate((offsetTop) => {
+          const visual = window.visualViewport!;
+          Object.defineProperties(visual, {
+            height: { configurable: true, value: 360 - offsetTop },
+            offsetTop: { configurable: true, value: offsetTop },
+          });
+          visual.dispatchEvent(new Event("resize"));
+        }, profile.visualViewportOffset);
+      } else {
+        await page.setViewportSize({ width: profile.width, height: 360 });
+      }
+      const geometry = () =>
+        transcript.evaluate((el) => {
+          const pane = el.closest(".codex-presentation")!;
+          const panel = pane.querySelector(".codex-thread-search")!;
+          const input = panel.querySelector("input")!;
+          const close = panel.querySelector('[aria-label="关闭搜索"]')!;
+          const bounds = el.getBoundingClientRect();
+          const rect = close.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2,
+          );
+          const visibleBottom =
+            window.visualViewport!.height + window.visualViewport!.offsetTop;
+          return {
+            paneHeight: pane.getBoundingClientRect().height,
+            panelHeight: panel.getBoundingClientRect().height,
+            inputBottom: input.getBoundingClientRect().bottom,
+            closeTop: rect.top,
+            transcriptHeight: Math.max(
+              0,
+              Math.min(bounds.bottom, visibleBottom) - bounds.top,
+            ),
+            closeIsTappable: close.contains(hit) && rect.bottom <= visibleBottom,
+          };
+        });
+
+      await expect
+        .poll(() =>
+          page.locator(".session-mode").evaluate(
+            (el) => el.getBoundingClientRect().bottom,
+          ),
+        )
+        .toBeCloseTo(360, 0);
+      await expect(editor).toBeHidden();
+      const before = await geometry();
+      await input.press("Shift+Enter");
+      await expect(counter).toHaveText("59/59");
+      const highlightedMatch = () =>
+        transcript.evaluate((el) => {
+          const range = [
+            ...(CSS.highlights.get("codex-thread-search-active") ?? []),
+          ][0];
+          if (!(range instanceof Range)) return null;
+          const match = range.getBoundingClientRect();
+          const viewport = el.getBoundingClientRect();
+          const visual = window.visualViewport!;
+          return {
+            text: range.toString(),
+            turn: range.startContainer.parentElement
+              ?.closest("[data-owner-turn]")
+              ?.getAttribute("data-owner-turn"),
+            visible:
+              match.height > 0 &&
+              match.top >= Math.max(viewport.top, visual.offsetTop) &&
+              match.bottom <=
+                Math.min(viewport.bottom, visual.offsetTop + visual.height),
+          };
+        });
+      await expect
+        .poll(highlightedMatch)
+        .toEqual({ text: "native request", turn: "turn-59", visible: true });
+      await expect(input).toBeFocused();
+      await expect(matches.last()).toBeInViewport({ ratio: 1 });
+      const after = await geometry();
+      expect(after.closeIsTappable).toBe(true);
+      expect(after.closeTop).toBeCloseTo(before.closeTop, 0);
+      expect(after.transcriptHeight).toBeGreaterThanOrEqual(48);
+      await writeFile(
+        info.outputPath("keyboard-find-geometry.json"),
+        JSON.stringify({ before, after }, null, 2),
+      );
+      await page.screenshot({
+        path: info.outputPath("find-with-keyboard.png"),
+        clip: { x: 0, y: 0, width: profile.width, height: 360 },
+      });
+
+      const previousResult = matches.nth(57);
+      await previousResult.tap();
+      await expect(counter).toHaveText("58/59");
+      await expect
+        .poll(highlightedMatch)
+        .toEqual({ text: "native request", turn: "turn-58", visible: true });
+      if (profile.visualViewportOffset !== null) await close.tap();
+      else await previousResult.press("Escape");
+      await expect(panel).toHaveCount(0);
+      await expect(transcript).toBeFocused();
+      await expect.poll(highlightedMatch).toBeNull();
+      await expect(editor).toBeVisible();
+      await expect(editor).toHaveText("Detached draft stays intact");
+      expect(
+        fixture.calls.filter(({ path }) =>
+          /\/thread\/(?:start|resume)|\/turn\/(?:start|steer|interrupt)|\/followups\/submit/.test(path),
+        ),
+      ).toEqual([]);
+    });
+  }
+});
+
+for (const width of [390, 1440]) {
+  test.describe(`long reply search at ${width}px`, () => {
+    const touch = width === 390;
+    test.use({
+      viewport: { width, height: 844 },
+      hasTouch: touch,
+      isMobile: touch,
+    });
+
+    test("reveals the selected occurrence inside an unmounted Markdown reply", async ({
+      page,
+    }, info) => {
+      const fixture = await installSessionUxFixture(page, 2);
+      const turns = history();
+      const filler = Array.from(
+        { length: 70 },
+        (_, index) => `Log entry ${index + 1}. The existing note remains available.`,
+      );
+      const headers = Array.from(
+        { length: 29 },
+        (_, index) => `Column ${index + 1}`,
+      );
+      const table = [
+        headers,
+        headers.map(() => "---"),
+        headers.map((header, index) =>
+          index === headers.length - 1 ? "receipt" : `Value for ${header}`,
+        ),
+      ]
+        .map((row) => `| ${row.join(" | ")} |`)
+        .join("\n");
+      Object.assign(turns[8].items[1], {
+        text: [
+          "First **receipt** in the reply.",
+          ...filler,
+          "Final **receipt** in the reply.",
+          ["```text", `${"column_".repeat(120)} receipt`, "```"].join("\n"),
+          table,
+        ].join("\n\n"),
+      });
+      fixture.threads[0].turns = turns;
+      await page.goto("/?mode=session");
+      const editor = page
+        .locator(".session-codex-composer [contenteditable=true]")
+        .first();
+      await editor.waitFor();
+      await seedSessionUx(page, 2);
+      await configure(page, turns, "dark");
+      await expect(
+        page.locator('.codex-native-assistant[data-owner-turn="turn-8"]'),
+      ).toHaveCount(0);
+
+      await menu(page, "查找聊天");
+      const panel = page.getByRole("region", { name: "会话内搜索" });
+      const counter = panel.locator(".codex-thread-search-count");
+      const input = panel.getByRole("textbox", { name: "搜索会话正文" });
+      const transcript = page.getByRole("region", { name: "对话", exact: true });
+      await input.fill("receipt");
+      await expect(
+        panel.locator(".codex-thread-search-results button"),
+      ).toHaveCount(4);
+      if (touch) {
+        await page.evaluate(() => {
+          const visual = window.visualViewport!;
+          Object.defineProperty(visual, "height", {
+            configurable: true,
+            value: 360,
+          });
+          visual.dispatchEvent(new Event("resize"));
+        });
+        await expect(editor).toBeHidden();
+      }
+
+      const measure = () =>
+        transcript.evaluate((element) => {
+          const [range] = [
+            ...(CSS.highlights.get("codex-thread-search-active") ?? []),
+          ];
+          if (!(range instanceof Range)) return null;
+          const match = range.getBoundingClientRect();
+          const view = element.getBoundingClientRect();
+          const node = range.startContainer.parentElement;
+          const code = node?.closest("pre");
+          const table = node?.closest(".codex-native-table-scroller");
+          const scroller = code ?? table;
+          const clip = scroller?.getBoundingClientRect() ?? view;
+          return {
+            text: range.toString(),
+            context: node?.closest("p")?.textContent?.trim(),
+            block: code ? "code" : table ? "table" : "paragraph",
+            scrollLeft: scroller?.scrollLeft,
+            matchTop: match.top,
+            matchBottom: match.bottom,
+            matchLeft: match.left,
+            matchRight: match.right,
+            clipLeft: clip.left,
+            clipRight: clip.right,
+            viewTop: view.top,
+            viewBottom: view.bottom,
+            scrollTop: element.scrollTop,
+            visible:
+              match.height > 0 &&
+              // Browser scroll offsets and glyph rectangles round differently.
+              match.top >= view.top - 1 &&
+              match.bottom <= view.bottom + 1 &&
+              match.left >= Math.max(view.left, clip.left) - 1 &&
+              match.right <= Math.min(view.right, clip.right) + 1,
+          };
+        });
+
+      await input.press("Enter");
+      await expect.poll(measure).toMatchObject({
+        text: "receipt",
+        context: "First receipt in the reply.",
+        visible: true,
+      });
+      const next = panel.getByRole("button", { name: "下一个搜索结果" });
+      const activate = (control: Locator) =>
+        touch ? control.tap() : control.click();
+      await activate(next);
+      await expect(counter).toHaveText("2/4");
+      await expect.poll(measure).toMatchObject({
+        text: "receipt",
+        context: "Final receipt in the reply.",
+        visible: true,
+      });
+      const paragraphPosition = await measure();
+      if (!touch) {
+        const box = (await transcript.boundingBox())!;
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, -480);
+        await expect.poll(measure).toMatchObject({ visible: false });
+        // Reconcile the active highlight after a DOM change with the reader
+        // still scrolled away from it.
+        await transcript.evaluate(async () => {
+          const [range] = [
+            ...(CSS.highlights.get("codex-thread-search-active") ?? []),
+          ];
+          if (range instanceof Range)
+            range.startContainer.parentElement?.closest("p")?.append(" ");
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          );
+        });
+        expect(await measure()).toMatchObject({
+          context: "Final receipt in the reply.",
+          visible: false,
+        });
+      }
+
+      await activate(next);
+      await expect(counter).toHaveText("3/4");
+      await expect
+        .poll(measure)
+        .toMatchObject({ text: "receipt", block: "code", visible: true });
+      const codePosition = await measure();
+      expect(codePosition?.scrollLeft).toBeGreaterThan(0);
+      await page.screenshot({
+        path: info.outputPath("code-occurrence.png"),
+        ...(touch && { clip: { x: 0, y: 0, width, height: 360 } }),
+      });
+
+      await activate(next);
+      await expect(counter).toHaveText("4/4");
+      await expect
+        .poll(measure)
+        .toMatchObject({ text: "receipt", block: "table", visible: true });
+      const tablePosition = await measure();
+      expect(tablePosition?.scrollLeft).toBeGreaterThan(0);
+      await writeFile(
+        info.outputPath("occurrence-position.json"),
+        JSON.stringify(
+          {
+            paragraph: paragraphPosition,
+            code: codePosition,
+            table: tablePosition,
+          },
+          null,
+          2,
+        ),
+      );
+
+      const previous = panel.getByRole("button", { name: "上一个搜索结果" });
+      await activate(previous);
+      await expect(counter).toHaveText("3/4");
+      await expect.poll(measure).toMatchObject({ block: "code", visible: true });
+      await activate(previous);
+      await expect(counter).toHaveText("2/4");
+      await expect.poll(measure).toMatchObject({
+        context: "Final receipt in the reply.",
+        visible: true,
+      });
+      await activate(previous);
+      await expect(counter).toHaveText("1/4");
+      await expect.poll(measure).toMatchObject({
+        text: "receipt",
+        context: "First receipt in the reply.",
+        visible: true,
+      });
+      await expect(editor).toHaveText("Detached draft stays intact");
+      expect(
+        fixture.calls.filter(({ path }) =>
+          /\/thread\/(?:start|resume)|\/turn\/(?:start|steer|interrupt)|\/followups\/submit/.test(path),
+        ),
+      ).toEqual([]);
+    });
+  });
+}
+
 for (const width of [1440, 700, 390]) {
   test.describe(`navigation gutter ${width}px`, () => {
     test.use({ hasTouch: width === 390, isMobile: width === 390 });

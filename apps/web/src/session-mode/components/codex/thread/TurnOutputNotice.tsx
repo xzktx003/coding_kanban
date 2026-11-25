@@ -23,6 +23,29 @@ type CheckResult =
   | "historyUnavailable"
   | "unavailable";
 
+export function useTurnWaitingForOutput(
+  enabled: boolean,
+  startedAtMs: number | null | undefined,
+) {
+  const [checkedAt, setCheckedAt] = useState(() => Date.now());
+  const visible = useAgentInteractionVisible();
+  const deadline =
+    enabled && typeof startedAtMs === "number" && Number.isFinite(startedAtMs) && startedAtMs >= 0
+      ? startedAtMs + 30_000
+      : null;
+  useEffect(() => {
+    if (!visible || deadline === null) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      setCheckedAt(Date.now());
+      return;
+    }
+    const timer = setTimeout(() => setCheckedAt(Date.now()), remaining);
+    return () => clearTimeout(timer);
+  }, [visible, deadline]);
+  return deadline !== null && checkedAt >= deadline;
+}
+
 function TurnStatusCheck({
   threadId,
   turnId,

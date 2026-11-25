@@ -13,6 +13,7 @@ import {
 } from "./codexTranscriptMemoryBudget";
 
 import {
+  activeHistoryReadingBudget,
   clearMemoryHistoryWindow,
   clearMemoryHistoryWindows,
   MEMORY_HISTORY_RESTART_CURSOR,
@@ -23,11 +24,6 @@ const MB = 1024 * 1024;
 const THREAD_HIGH_BYTES = CODEX_TRANSCRIPT_MAX_BYTES;
 const GLOBAL_HIGH_BYTES = 32 * MB;
 const GLOBAL_LOW_BYTES = 16 * MB;
-// Paging a long history end to end is the feature, so the thread being read
-// gets a much larger allowance than the background ones. Real heap pressure
-// still overrides both, and other threads keep the original budget.
-const READING_THREAD_EVENTS = 120000;
-const READING_THREAD_BYTES = 256 * MB;
 // Relative to this device's own limit. A fixed 256MB cap reported pressure at
 // ~21% heap use on a 4GB limit, so every tick fought the reader for bytes the
 // transcripts did not even hold.
@@ -92,23 +88,16 @@ export function releaseSessionMemory(options: { pressure?: boolean } = {}) {
     // pinned reading window rather than the selection alone: an unread
     // transcript that merely happens to be selected must stay inside the
     // display budget, which is what the admission path depends on.
-    const reading =
-      id === state.currentThreadId && !!readingWindows.get(id)?.size;
-    const maxBytes = reading
-      ? READING_THREAD_BYTES
-      : globalPressure
-        ? perThread
-        : backgroundBudget;
+    const readingBudget = activeHistoryReadingBudget(id, state.currentThreadId);
+    const maxBytes = globalPressure ? perThread : backgroundBudget;
     const compacted = compactCodexTranscript(transcript, {
-      maxBytes,
-      targetBytes: maxBytes * 0.5,
-      maxEvents: reading ? READING_THREAD_EVENTS : backgroundEvents,
-      targetEvents: reading ? READING_THREAD_EVENTS / 2 : backgroundEvents / 2,
+      ...(readingBudget ?? {
+        maxBytes,
+        targetBytes: maxBytes / 2,
+        maxEvents: backgroundEvents,
+        targetEvents: backgroundEvents / 2,
+      }),
       activeTurnId: timing?.status === "inProgress" ? timing.turnId : undefined,
-      // The viewed thread keeps its just-recovered page even under pressure:
-      // trimming it back makes "load earlier" a no-op the reader cannot escape.
-      protectedTurnIds:
-        id === state.currentThreadId ? readingWindows.get(id) : undefined,
     });
     if (
       compacted.events === transcript ||

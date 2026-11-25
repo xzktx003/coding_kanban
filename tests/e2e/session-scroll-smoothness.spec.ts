@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { installSessionUxFixture, seedSessionUx } from "./session-ux-fixture";
+import { liveStream } from "./session-sse-fixture";
 import {
   installResizeDiagnostics,
   saveResizeDiagnostics,
@@ -9,12 +10,13 @@ import {
 async function prepare(
   page: import("@playwright/test").Page,
   longRows = false,
+  width = 1440,
 ) {
   const fixture = await installSessionUxFixture(page, 1);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await installResizeDiagnostics(page);
-  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.setViewportSize({ width, height: 1000 });
   await page.goto("/?mode=session");
   await page
     .locator(".session-codex-composer [contenteditable=true]")
@@ -89,6 +91,649 @@ async function prepare(
     .first()
     .fill("平滑滚动的会话草稿");
   return { fixture, errors, viewport };
+}
+
+for (const width of [1440, 390]) {
+  test(`keyboard reaches the Codex conversation from a neighboring control at ${width}px`, async ({
+    page,
+  }) => {
+    const { fixture, errors, viewport } = await prepare(page, false, width);
+    const composer = page
+      .locator(".session-codex-composer [contenteditable=true]")
+      .first();
+    await page.locator('[data-tab-key="codex:ux-0"]').focus();
+    for (let step = 0; step < 16; step++) {
+      await page.keyboard.press("Tab");
+      if (await viewport.evaluate((el) => document.activeElement === el)) break;
+    }
+    await expect(viewport).toBeFocused();
+    await expect(viewport).toHaveAccessibleName("对话");
+    expect(await viewport.evaluate((el) => el.matches(":focus-visible"))).toBe(true);
+
+    await page.keyboard.press("PageUp");
+    await expect
+      .poll(() =>
+        viewport.evaluate(
+          (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
+        ),
+      )
+      .toBeGreaterThan(120);
+    const jump = page.getByRole("button", { name: "回到最新", exact: true });
+    await expect(jump).toBeVisible();
+    await jump.focus();
+    await page.keyboard.press("Space");
+    await expect(viewport).toBeFocused();
+    await expect
+      .poll(() =>
+        viewport.evaluate(
+          (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
+        ),
+      )
+      .toBeLessThanOrEqual(1);
+    await expect(page.getByText("阅读消息 399", { exact: true })).toBeVisible();
+    await expect(composer).toHaveText("平滑滚动的会话草稿");
+    expect(
+      fixture.calls.filter(({ path }) =>
+        /\/turn\/(start|steer|interrupt)$|\/thread\/resume$/.test(path),
+      ),
+    ).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+test("keyboard activation of the return button retains conversation focus", async ({
+  page,
+}) => {
+  const { viewport } = await prepare(page);
+  await viewport.hover();
+  await page.mouse.wheel(0, -620);
+  const jump = page.getByRole("button").filter({ hasText: "回到最新" });
+  await expect(jump).toBeVisible();
+  await jump.focus();
+  await page.keyboard.press("Enter");
+  await expect(viewport).toBeFocused();
+  await page.keyboard.press("PageUp");
+  await expect(jump).toBeVisible();
+});
+
+for (const [width, hasTouch] of [
+  [1440, false],
+  [390, true],
+] as const) {
+  test.describe(`keyboard focus during output at ${width}px`, () => {
+    test.use({ hasTouch, isMobile: hasTouch });
+
+    test("a focused reply action stays usable as the next reply grows", async ({
+      page,
+      baseURL,
+    }, info) => {
+      const stream = await liveStream(page, baseURL!);
+      try {
+        await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+          origin: baseURL!,
+        });
+        const { fixture, errors, viewport } = await prepare(page, false, width);
+        await expect.poll(stream.connections).toBeGreaterThan(0);
+        const gap = () =>
+          viewport.evaluate(
+            (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+          );
+        const turnId = "focus-live-turn";
+        const itemId = "focus-live-reply";
+        let sequence = 0;
+        stream.emit(++sequence, {
+          method: "turn/started",
+          params: {
+            threadId: "ux-0",
+            turn: { id: turnId, status: "inProgress", items: [], error: null },
+          },
+        });
+        const append = (delta: string) =>
+          stream.emit(++sequence, {
+            method: "item/agentMessage/delta",
+            params: { threadId: "ux-0", turnId, itemId, delta },
+          });
+        const live = viewport.locator("[data-codex-streaming-text]");
+        append("开始输出下一条回复。");
+        await expect(live).toContainText("开始输出下一条回复。");
+        await expect.poll(gap).toBeLessThanOrEqual(1);
+
+        const reply = viewport.locator('[data-owner-item="smooth-item-399"]');
+        const copy = reply.locator("button.codex-native-copy");
+        await expect(reply).toBeInViewport();
+        if (!hasTouch) await reply.hover();
+        await reply
+          .getByRole("button", { name: "从这里创建聊天分支" })
+          .focus({ timeout: 5000 });
+        await page.keyboard.press("Shift+Tab");
+        await expect(copy).toBeFocused();
+        await expect(copy).toBeInViewport({ ratio: 0.5 });
+        expect(await copy.evaluate((el) => el.matches(":focus-visible")))
+          .toBe(true);
+
+        append("\n\n短输出仍然跟随。");
+        await expect(live).toContainText("短输出仍然跟随。");
+        await expect.poll(gap).toBeLessThanOrEqual(1);
+        await expect(copy).toBeFocused();
+        await expect(copy).toBeInViewport({ ratio: 0.5 });
+
+        const tail = "此处可恢复跟随最新回复。";
+        append(`\n\n${"新输出持续占用可见空间。\n\n".repeat(95)}${tail}`);
+        await expect(live).toContainText(tail);
+        const settled = await viewport.evaluate(async (el) => {
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          });
+          return {
+            gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+            focused: document.activeElement?.getAttribute("aria-label"),
+            liveHeight: el
+              .querySelector("[data-codex-live-message]")
+              ?.getBoundingClientRect().height,
+            viewHeight: el.clientHeight,
+          };
+        });
+        await writeFile(
+          info.outputPath("focus-during-output.json"),
+          JSON.stringify(settled, null, 2),
+        );
+        expect(settled.liveHeight).toBeGreaterThan(settled.viewHeight);
+        expect(settled.gap).toBeGreaterThan(200);
+        await expect(copy).toBeInViewport({ ratio: 0.5 });
+        await expect(copy).toBeFocused();
+        const jump = page.getByRole("button", { name: /回到最新/ });
+        await expect(jump).toBeInViewport();
+        await expect(jump).toHaveAttribute("data-new-messages", "");
+        const before = (await copy.boundingBox())!.y;
+        append("\n\n按键操作期间仍收到增量。");
+        await expect(live).toContainText("按键操作期间仍收到增量。");
+        await expect(copy).toBeFocused();
+        expect(Math.abs((await copy.boundingBox())!.y - before)).toBeLessThan(2);
+        await page.keyboard.press("Enter");
+        await expect(copy).toHaveAccessibleName("已复制");
+        expect(await page.evaluate(() => navigator.clipboard.readText()))
+          .toContain("阅读消息 399");
+
+        await jump.focus();
+        await page.keyboard.press("Enter");
+        await expect(viewport).toBeFocused();
+        await expect.poll(gap).toBeLessThanOrEqual(1);
+        await expect(jump).toHaveCount(0);
+        append("\n\n恢复跟随后收到的增量。");
+        await expect(live).toContainText("恢复跟随后收到的增量。");
+        await expect.poll(gap).toBeLessThanOrEqual(1);
+        await expect(
+          page.locator(".session-codex-composer [contenteditable=true]").first(),
+        ).toHaveText("平滑滚动的会话草稿");
+        expect(
+          fixture.calls.filter(({ path }) =>
+            /\/turn\/(start|steer|interrupt)$|\/thread\/resume$/.test(path),
+          ),
+        ).toEqual([]);
+        expect(errors).toEqual([]);
+        expect(
+          await page.evaluate(() => (window as any).__resizeObserverReceipts.errors),
+        ).toEqual([]);
+      } finally {
+        await stream.close();
+      }
+    });
+  });
+}
+
+test.describe("phone return to latest", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  async function dragTouch(
+    page: Page,
+    x: number,
+    y: number,
+    offsets = [25, 50, 75, 100, 125],
+  ) {
+    const touch = await page.context().newCDPSession(page);
+    try {
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x, y }],
+      });
+      for (const offset of offsets) {
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x, y: y + offset }],
+        });
+      }
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+    } finally {
+      await touch.detach();
+    }
+  }
+
+  test("keeps the return action recognizable and tappable without a synthesized click", async ({
+    page,
+  }) => {
+    const { fixture, errors, viewport } = await prepare(page, false, 390);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const gap = () =>
+      viewport.evaluate(
+        (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
+      );
+    const jump = page.getByRole("button", { name: /回到最新/ });
+    await expect.poll(gap).toBeLessThanOrEqual(1);
+    await expect(jump).toHaveCount(0);
+
+    const box = (await viewport.boundingBox())!;
+    await dragTouch(
+      page,
+      Math.round(box.x + box.width / 2),
+      Math.round(box.y + 40),
+    );
+    await expect.poll(gap).toBeGreaterThan(50);
+    await expect(jump).toHaveText("回到最新");
+    await page.evaluate(() => {
+      (window as any).__smoothDelta({
+        method: "item/agentMessage/delta",
+        params: {
+          threadId: "ux-0",
+          turnId: "phone-return-live-turn",
+          itemId: "phone-return-live-item",
+          delta: "翻阅历史期间收到的新输出。",
+        },
+      });
+    });
+    await expect(jump).toHaveAccessibleName("有新消息，回到最新");
+    await expect.poll(gap).toBeGreaterThan(50);
+    await expect(jump).toHaveText("回到最新");
+    await expect(jump).toHaveAttribute("data-new-messages", "");
+    await expect(jump).toBeInViewport({ ratio: 1 });
+    const target = await jump.evaluate((button) => {
+      const rect = button.getBoundingClientRect();
+      const x = Math.round(rect.x + rect.width / 2);
+      const y = Math.round(rect.y + rect.height / 2);
+      return { x, y, hit: button.contains(document.elementFromPoint(x, y)) };
+    });
+    expect(target.hit).toBe(true);
+    // A drag that starts and ends on the button is still a scroll gesture.
+    await dragTouch(page, target.x, target.y, [-25, -50, 0]);
+    await expect(jump).toBeInViewport({ ratio: 1 });
+    await expect.poll(gap).toBeGreaterThan(50);
+    await jump.evaluate(() => {
+      // A browser may deliver the full touch tap without synthesizing click
+      // immediately after a fast scroll. Exercise that path deterministically.
+      window.addEventListener("click", (event) => event.stopImmediatePropagation(), {
+        capture: true,
+        once: true,
+      });
+    });
+    await page.touchscreen.tap(target.x, target.y);
+    await expect(jump).toHaveCount(0);
+    await expect.poll(gap).toBeLessThanOrEqual(1);
+    await expect(
+      page.getByText("翻阅历史期间收到的新输出。"),
+    ).toBeInViewport();
+    await expect(
+      page.locator(".session-codex-composer [contenteditable=true]").first(),
+    ).toHaveText("平滑滚动的会话草稿");
+    expect(
+      fixture.calls.filter(({ path }) =>
+        /\/turn\/(start|steer|interrupt)$|\/thread\/resume$/.test(path),
+      ),
+    ).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  for (const layout of ["多会话网格", "会话列表"]) {
+    test(`offers a return when only the outer list hides the latest message in ${layout}`, async ({
+      page,
+    }) => {
+      const { fixture, errors, viewport } = await prepare(page, false, 390);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.getByRole("button", { name: "更多功能", exact: true }).tap();
+      await page.getByRole("menuitemradio", { name: layout, exact: true }).tap();
+      const card = page.locator('[data-session-card="ux-0"]');
+      const list = page.locator(".session-card-list");
+      const latest = card.locator("[data-session-latest]");
+      const lastParagraph = card
+        .getByText("阅读消息 399", { exact: true })
+        .locator("..")
+        .getByText("正文内容各自保持。", { exact: true });
+      const jump = card.getByRole("button", { name: "回到最新", exact: true });
+      const gap = () =>
+        viewport.evaluate(
+          (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
+        );
+      await expect(latest).toBeInViewport();
+      await expect.poll(gap).toBeLessThanOrEqual(1);
+      await expect(jump).toHaveCount(0);
+
+      const editor = page.locator(
+        ".session-native-composer [contenteditable=true]",
+      );
+      await editor.tap();
+      await page.setViewportSize({ width: 390, height: 360 });
+      const tapToReturn = async () => {
+        await expect(latest).not.toBeInViewport();
+        await expect.poll(gap).toBeLessThanOrEqual(1);
+        await expect(jump).toBeInViewport({ ratio: 1 });
+        const target = (await jump.boundingBox())!;
+        await page.touchscreen.tap(
+          target.x + target.width / 2,
+          target.y + target.height / 2,
+        );
+        await expect(latest).toBeInViewport();
+        await expect(lastParagraph).toBeInViewport({ ratio: 1 });
+        await expect.poll(gap).toBeLessThanOrEqual(1);
+        await expect(jump).toHaveCount(0);
+      };
+      await tapToReturn();
+
+      // Drag the list's padding so the outer container alone scrolls.
+      const box = (await list.boundingBox())!;
+      await dragTouch(page, Math.round(box.x + 3), Math.round(box.y + 18));
+      await tapToReturn();
+      await expect(editor).toHaveText("平滑滚动的会话草稿");
+      expect(
+        fixture.calls.filter(({ path }) =>
+          /\/turn\/(start|steer|interrupt)$|\/thread\/resume$/.test(path),
+        ),
+      ).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    test(`returns to the visible latest message when the keyboard clips a card in ${layout}`, async ({
+      page,
+    }, info) => {
+      const { fixture, errors, viewport } = await prepare(page, false, 390);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.getByRole("button", { name: "更多功能", exact: true }).tap();
+      await page.getByRole("menuitemradio", { name: layout, exact: true }).tap();
+      const card = page.locator('[data-session-card="ux-0"]');
+      const latest = card.locator("[data-session-latest]");
+      const gap = () =>
+        viewport.evaluate(
+          (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
+        );
+      await expect(latest).toBeInViewport();
+      await expect.poll(gap).toBeLessThanOrEqual(1);
+      const box = (await viewport.boundingBox())!;
+      await dragTouch(
+        page,
+        Math.round(box.x + box.width * 0.4),
+        Math.round(box.y + 20),
+      );
+      const jump = card.getByRole("button", { name: "回到最新", exact: true });
+      await expect.poll(gap).toBeGreaterThan(50);
+      await expect(jump).toBeInViewport({ ratio: 1 });
+      const editor = page.locator(
+        ".session-native-composer [contenteditable=true]",
+      );
+      await editor.tap();
+      if (layout === "多会话网格") {
+        // A keyboard may shrink only the visual viewport.
+        await page.evaluate(() => {
+          const visual = window.visualViewport!;
+          Object.defineProperty(visual, "height", {
+            configurable: true,
+            value: 360,
+          });
+          visual.dispatchEvent(new Event("resize"));
+        });
+      } else {
+        await page.setViewportSize({ width: 390, height: 360 });
+      }
+      await expect
+        .poll(() =>
+          page.locator(".session-mode").evaluate(
+            (el) => el.getBoundingClientRect().bottom,
+          ),
+        )
+        .toBeCloseTo(360, 0);
+      await expect.poll(gap).toBeGreaterThan(50);
+      const measure = () =>
+        jump.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          return {
+            x,
+            y,
+            height: box.height,
+            hit: button.contains(document.elementFromPoint(x, y)),
+          };
+        });
+      await writeFile(
+        info.outputPath("return-target.json"),
+        JSON.stringify(await measure(), null, 2),
+      );
+      await page.screenshot({
+        path: info.outputPath("return-in-short-viewport.png"),
+        clip: { x: 0, y: 0, width: 390, height: 360 },
+      });
+      await expect.poll(measure).toMatchObject({ height: 44, hit: true });
+      await expect(jump).toBeInViewport({ ratio: 1 });
+      const target = await measure();
+      await page.touchscreen.tap(target.x, target.y);
+      await expect.poll(gap).toBeLessThanOrEqual(1);
+      await expect(latest).toBeInViewport();
+      await expect(jump).toHaveCount(0);
+      await expect(editor).toHaveText("平滑滚动的会话草稿");
+      expect(
+        fixture.calls.filter(({ path }) =>
+          /\/turn\/(start|steer|interrupt)$|\/thread\/resume$/.test(path),
+        ),
+      ).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+  }
+});
+
+const commandScrollTest = test.extend<{
+  detailStream: Awaited<ReturnType<typeof liveStream>>;
+}>({
+  detailStream: async ({ page, baseURL }, use) => {
+    const stream = await liveStream(page, baseURL!);
+    try {
+      await use(stream);
+    } finally {
+      await stream.close();
+    }
+  },
+});
+
+for (const input of ["wheel", "keyboard", "touch"] as const) {
+  commandScrollTest.describe(`scrolling command output with ${input}`, () => {
+    commandScrollTest.use({
+      hasTouch: input === "touch",
+      isMobile: input === "touch",
+    });
+    commandScrollTest(
+      "keeps the transcript following while the command output scrolls",
+      async ({ page, detailStream }, info) => {
+        test.setTimeout(60_000);
+        const { fixture, errors, viewport } = await prepare(
+          page,
+          false,
+          input === "touch" ? 390 : 1440,
+        );
+        await expect.poll(detailStream.connections).toBeGreaterThan(0);
+        await page.route("**/api/**/thread/item-detail", async (route) => {
+          const identity = route.request().postDataJSON();
+          expect(identity).toEqual({
+            threadId: "ux-0",
+            turnId: "nested-scroll-turn",
+            itemId: "nested-scroll-command",
+            expectedType: "commandExecution",
+          });
+          await route.fulfill({
+            json: {
+              ...identity,
+              item: {
+                type: "commandExecution",
+                id: identity.itemId,
+                command: "printf 'fixture log'",
+                cwd: "/fixture/项目/very-long-project-path-for-ui-regression",
+                status: "completed",
+                exitCode: 0,
+                durationMs: 12,
+                aggregatedOutput: Array.from(
+                  { length: 80 },
+                  (_, index) => `fixture log ${index + 1}`,
+                ).join("\n"),
+              },
+            },
+          });
+        });
+        await page.evaluate(() => {
+          const { addEvent } = (window as any).__smoothStore.getState();
+          addEvent("ux-0", {
+            method: "turn/started",
+            params: {
+              threadId: "ux-0",
+              turn: {
+                id: "nested-scroll-turn",
+                status: "inProgress",
+                items: [],
+                error: null,
+              },
+            },
+          });
+          addEvent("ux-0", {
+            method: "item/completed",
+            params: {
+              threadId: "ux-0",
+              turnId: "nested-scroll-turn",
+              item: {
+                type: "commandExecution",
+                id: "nested-scroll-command",
+                command: "printf 'fixture log'",
+                commandActions: [],
+                cwd: "/fixture/项目/very-long-project-path-for-ui-regression",
+                status: "completed",
+                aggregatedOutput: null,
+                transcriptMetadataOnly: true,
+              },
+            },
+          });
+          addEvent("ux-0", {
+            method: "item/completed",
+            params: {
+              threadId: "ux-0",
+              turnId: "nested-scroll-turn",
+              item: {
+                type: "agentMessage",
+                id: "nested-scroll-comment",
+                phase: "commentary",
+                text: "命令执行完成，继续检查。",
+              },
+            },
+          });
+        });
+        const row = page.locator('[data-command-id="nested-scroll-command"]');
+        await expect(row).toHaveCount(1);
+        await row.locator(".codex-command-summary").click();
+        const output = row.locator(".codex-command-output");
+        await expect(output).toContainText("fixture log 80");
+        const jump = page.getByRole("button", {
+          name: /回到最新/,
+        });
+        const bottomDistance = () =>
+          viewport.evaluate(
+            (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
+          );
+        await expect.poll(bottomDistance).toBeLessThanOrEqual(1);
+        await expect(jump).toHaveCount(0);
+        expect(await output.evaluate((el) => el.scrollTop)).toBe(0);
+        const box = (await output.boundingBox())!;
+        const x = Math.round(box.x + box.width / 2);
+        const y = Math.round(box.y + box.height / 4);
+        const geometry = await output.evaluate(
+          (el, { x, y }) => {
+            const style = getComputedStyle(el);
+            return {
+              hit: el.contains(document.elementFromPoint(x, y)),
+              room: el.scrollHeight - el.clientHeight,
+              flexDirection: style.flexDirection,
+              overflowY: style.overflowY,
+            };
+          },
+          { x, y },
+        );
+        expect(geometry).toMatchObject({
+          hit: true,
+          flexDirection: "column-reverse",
+          overflowY: "auto",
+        });
+        expect(geometry.room).toBeGreaterThan(300);
+        if (input === "touch") {
+          const cdp = await page.context().newCDPSession(page);
+          try {
+            await cdp.send("Input.dispatchTouchEvent", {
+              type: "touchStart",
+              touchPoints: [{ x, y }],
+            });
+            for (const offset of [12, 24, 36, 48, 60]) {
+              await cdp.send("Input.dispatchTouchEvent", {
+                type: "touchMove",
+                touchPoints: [{ x, y: y + offset }],
+              });
+            }
+            await cdp.send("Input.dispatchTouchEvent", {
+              type: "touchEnd",
+              touchPoints: [],
+            });
+          } finally {
+            await cdp.detach();
+          }
+        } else if (input === "keyboard") {
+          await output.focus();
+          await output.press("PageUp");
+        } else {
+          await page.mouse.move(x, y);
+          await page.mouse.wheel(0, -56);
+        }
+        await expect(jump).toHaveCount(0);
+        await expect
+          .poll(() => output.evaluate((el) => el.scrollTop))
+          .toBeLessThan(-20);
+        expect(await bottomDistance()).toBeLessThanOrEqual(1);
+        await page.evaluate(() =>
+          (window as any).__smoothDelta({
+            method: "item/agentMessage/delta",
+            params: {
+              threadId: "ux-0",
+              turnId: "nested-scroll-turn",
+              itemId: "nested-scroll-live",
+              delta: "\n\n查看命令输出时继续跟随回复。".repeat(5),
+            },
+          }),
+        );
+        await expect(page.locator("[data-codex-streaming-text]")).toContainText(
+          "查看命令输出时继续跟随回复。",
+        );
+        await expect.poll(bottomDistance).toBeLessThanOrEqual(1);
+        await expect(jump).toHaveCount(0);
+        await expect(
+          page
+            .locator(".session-codex-composer [contenteditable=true]")
+            .first(),
+        ).toHaveText("平滑滚动的会话草稿");
+        expect(
+          fixture.calls.filter(({ path }) =>
+            /\/turn\/(start|steer|interrupt)$|\/thread\/resume$/.test(path),
+          ),
+        ).toEqual([]);
+        expect(errors).toEqual([]);
+        expect(
+          await page.evaluate(
+            () => (window as any).__resizeObserverReceipts.errors,
+          ),
+        ).toEqual([]);
+        await saveResizeDiagnostics(page, info);
+      },
+    );
+  });
 }
 
 async function waitForStoredReadingAnchor(
@@ -178,7 +823,7 @@ for (const width of [1440, 390]) {
       .toBeLessThanOrEqual(1);
     await expect.poll(async () => (await sample()).above).toBe(0);
     await expect(
-      page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+      page.getByRole("button", { name: /回到最新/ }),
     ).toHaveCount(0);
     const latest = await sample();
     expect(latest.visible).toBeGreaterThan(0);
@@ -186,13 +831,13 @@ for (const width of [1440, 390]) {
     await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
     await page.mouse.wheel(0, -2);
     await expect(
-      page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+      page.getByRole("button", { name: /回到最新/ }),
     ).toContainText("回到最新");
     await expect.poll(async () => (await sample()).above).toBeGreaterThan(0);
     const reading = await sample();
     expect(reading.scrollTop).toBeLessThan(latest.scrollTop);
     await page
-      .getByRole("button", { name: "Scroll to bottom", exact: true })
+      .getByRole("button", { name: /回到最新/ })
       .click();
     await expect.poll(async () => (await sample()).above).toBe(0);
     await expect(page.getByText("阅读消息 399", { exact: true })).toBeVisible();
@@ -228,7 +873,7 @@ test("a direct upward history jump is not overwritten by newly measured reader r
   });
   await expect(page.getByText("阅读消息 0", { exact: true })).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+    page.getByRole("button", { name: /回到最新/ }),
   ).toContainText("回到最新");
   expect(
     await viewport.evaluate((element) => element.scrollTop),
@@ -347,7 +992,7 @@ test("a preceding history region can grow and shrink without moving a detached r
     element.dispatchEvent(new Event("scroll"));
   });
   await expect(
-    page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+    page.getByRole("button", { name: /回到最新/ }),
   ).toBeVisible();
   await waitForStoredReadingAnchor(viewport);
   const anchor = await viewport.evaluate((element) => {
@@ -401,7 +1046,7 @@ test("padding-only transcript origin changes preserve a detached reader through 
     element.dispatchEvent(new Event("scroll"));
   });
   await expect(
-    page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+    page.getByRole("button", { name: /回到最新/ }),
   ).toBeVisible();
   await waitForStoredReadingAnchor(viewport);
   const anchor = await viewport.evaluate((element) => {
@@ -487,7 +1132,7 @@ test("two earlier message resizes preserve a nonzero reading anchor and its draf
     element.dispatchEvent(new Event("scroll"));
   });
   await expect(
-    page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+    page.getByRole("button", { name: /回到最新/ }),
   ).toBeVisible();
   await waitForStoredReadingAnchor(viewport);
   const anchor = await viewport.evaluate((element) => {
@@ -563,7 +1208,7 @@ test("two earlier message resizes preserve a nonzero reading anchor and its draf
       .toBeLessThanOrEqual(2);
   }
   await expect(
-    page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+    page.getByRole("button", { name: /回到最新/ }),
   ).toBeVisible();
   await expect(
     page.locator(".session-codex-composer [contenteditable=true]").first(),
@@ -630,9 +1275,9 @@ test("small upward trackpad increments keep the reader detached during live upda
   );
   expect(distance).toBeGreaterThanOrEqual(40);
   await expect(
-    page.getByRole("button", { name: "Scroll to bottom" }),
-  ).toContainText("有新消息");
-  await page.getByRole("button", { name: "Scroll to bottom" }).click();
+    page.getByRole("button", { name: /回到最新/ }),
+  ).toHaveAccessibleName("有新消息，回到最新");
+  await page.getByRole("button", { name: /回到最新/ }).click();
   await viewport.evaluate(async (el) => {
     (window as any).__smoothDelta({
       method: "item/agentMessage/delta",
@@ -690,7 +1335,7 @@ for (const input of ["wheel", "End"] as const) {
       )
       .toBeGreaterThan(20);
     await expect(
-      page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+      page.getByRole("button", { name: /回到最新/ }),
     ).toBeVisible();
     if (input === "wheel") await page.mouse.wheel(0, 1200);
     else {
@@ -708,7 +1353,7 @@ for (const input of ["wheel", "End"] as const) {
       )
       .toBeLessThanOrEqual(1);
     await expect(
-      page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+      page.getByRole("button", { name: /回到最新/ }),
     ).toHaveCount(0);
     await page.evaluate(
       (input) =>
@@ -775,7 +1420,7 @@ for (const input of ["wheel", "Shift+Space"] as const) {
       );
     }, input);
     await expect(
-      page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+      page.getByRole("button", { name: /回到最新/ }),
     ).toBeVisible();
     const box = (await viewport.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -788,7 +1433,7 @@ for (const input of ["wheel", "Shift+Space"] as const) {
       )
       .toBeGreaterThan(20);
     await expect(
-      page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+      page.getByRole("button", { name: /回到最新/ }),
     ).toBeVisible();
     await expect(
       page.locator(".session-codex-composer [contenteditable=true]").first(),
@@ -819,7 +1464,7 @@ for (const input of ["wheel", "End", "touch reversal"] as const) {
       );
     });
     await expect(
-      page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+      page.getByRole("button", { name: /回到最新/ }),
     ).toBeVisible();
     expect(
       await viewport.evaluate(
@@ -852,7 +1497,7 @@ for (const input of ["wheel", "End", "touch reversal"] as const) {
       });
     }
     await expect(
-      page.getByRole("button", { name: "Scroll to bottom", exact: true }),
+      page.getByRole("button", { name: /回到最新/ }),
     ).toHaveCount(0);
     await page.evaluate(() =>
       (window as any).__smoothDelta({
@@ -1516,27 +2161,31 @@ test("a real turn lifecycle preserves process reading and a restored expanded he
     completedAt: null,
     durationMs: null,
   };
+  await page.evaluate((turn) => {
+    (window as any).__smoothStore.getState().addEvent("ux-0", {
+      method: "turn/started",
+      params: { threadId: "ux-0", turn },
+    });
+  }, turn);
+  const header = page.locator(`[data-turn-work="${turnId}"]`);
+  await expect(header).toHaveAttribute("data-running", "true");
+  // The process can grow past the viewport and virtualize the heading away.
+  // Confirm the start notification before injecting the long native update.
   await page.evaluate(
-    ({ turn, process }) => {
-      const store = (window as any).__smoothStore;
-      store.getState().addEvent("ux-0", {
-        method: "turn/started",
-        params: { threadId: "ux-0", turn },
-      });
-      store.getState().addEvent("ux-0", {
+    ({ turnId, process }) => {
+      (window as any).__smoothStore.getState().addEvent("ux-0", {
         method: "item/completed",
         params: {
           threadId: "ux-0",
-          turnId: turn.id,
+          turnId,
           completedAtMs: Date.now(),
           item: process,
         },
       });
     },
-    { turn, process },
+    { turnId, process },
   );
-  const header = page.locator(`[data-turn-work="${turnId}"]`);
-  await expect(header).toHaveAttribute("data-running", "true");
+  await expect(viewport.locator(`[data-codex-row="${processKey}"]`)).toBeAttached();
   await expect
     .poll(() =>
       viewport.evaluate(

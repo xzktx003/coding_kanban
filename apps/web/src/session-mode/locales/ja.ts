@@ -139,6 +139,11 @@ export const ja = {
     noResults: "該当するスキルが見つかりません",
   },
   thread: {
+    transcript: {
+      region: "会話",
+      latest: "最新に戻る",
+      latestWithNewMessages: "新着メッセージ、最新に戻る",
+    },
     accountUsage: {
       configNotices: "設定の通知",
       file: "ファイル",
@@ -258,6 +263,7 @@ export const ja = {
       webLeading: "ウェブを検索しました",
       webFollowing: "ウェブを検索しました",
       thinking: "思考中",
+      waitingForAnswer: "回答を待っています",
       editing: "ファイルを編集中",
       searchingQuery: "{{query}} をウェブで検索中",
       activity: "アクティビティ",
@@ -417,6 +423,8 @@ export const ja = {
       expandPlan: "プランを展開",
     },
     fileChanges: {
+      detailIdentity: "このファイルが変更に含まれることを確認できませんでした",
+      diffTooLarge: "差分が大きいためプレビューできません。パッチ全体をコピーできます。",
       viewFile: "ファイルを開く {{filename}}",
       editedFilesUnknown: "編集したファイル",
       editedSingle: "{{filename}} を編集",

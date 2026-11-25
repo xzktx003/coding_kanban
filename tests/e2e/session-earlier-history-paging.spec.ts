@@ -7,12 +7,15 @@ const CODEX_STORE = "/src/session-mode/components/codex/stores/index.ts";
 const LAYOUT_STORE = "/src/session-mode/stores/useLayoutStore.ts";
 const AGENT_STORE = "/src/session-mode/stores/useAgentCenterStore.ts";
 
-/** Mounts the real CodexThread with a long, scrollable read-only transcript. */
-async function prepare(page: import("@playwright/test").Page) {
+/** Mounts the real CodexThread with a read-only transcript. */
+async function prepare(
+  page: import("@playwright/test").Page,
+  { width = 1440, height = 1000, rowCount = 160 } = {},
+) {
   const fixture = await installSessionUxFixture(page, 1);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.setViewportSize({ width, height });
   await page.goto("/?mode=session");
   await page
     .locator(".session-codex-composer [contenteditable=true]")
@@ -33,7 +36,7 @@ async function prepare(page: import("@playwright/test").Page) {
           module(paths.layout),
           module(paths.agent),
         ]);
-      const events = Array.from({ length: 160 }, (_, index) => ({
+      const events = Array.from({ length: paths.rowCount }, (_, index) => ({
         method: "item/completed",
         params: {
           threadId: "ux-0",
@@ -70,9 +73,11 @@ async function prepare(page: import("@playwright/test").Page) {
         currentThreadId: "ux-0",
       });
     },
-    { codex: CODEX_STORE, layout: LAYOUT_STORE, agent: AGENT_STORE },
+    { codex: CODEX_STORE, layout: LAYOUT_STORE, agent: AGENT_STORE, rowCount },
   );
-  await expect(page.getByText("阅读消息 159", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(`阅读消息 ${rowCount - 1}`, { exact: true }),
+  ).toBeVisible();
   const viewport = page
     .locator(".thread-surface")
     .first()
@@ -145,7 +150,34 @@ test("a memory-reclaimed transcript still shows the earlier-history entry withou
 test("clicking the recovery-anchor entry actually reads older turns and clears the anchor", async ({
   page,
 }) => {
-  const { fixture, errors } = await prepare(page);
+  const { fixture, errors, viewport } = await prepare(page);
+  const restoredReply = "从本机历史恢复的旧回复";
+  fixture.threads[0].turns = [
+    {
+      id: "recovered-older-turn",
+      status: "completed",
+      items: [
+        {
+          type: "agentMessage",
+          id: "recovered-older-reply",
+          phase: "final_answer",
+          text: restoredReply,
+        },
+      ],
+    },
+    {
+      id: "page-turn-0",
+      status: "completed",
+      items: [
+        {
+          type: "agentMessage",
+          id: "page-item-0",
+          phase: "final_answer",
+          text: "阅读消息 0\n\n正文内容各自保持。",
+        },
+      ],
+    },
+  ] as never;
   await setPaging(page, {
     cursors: {},
     trimmedHistoryAnchors: { "ux-0": "page-turn-0" },
@@ -154,11 +186,14 @@ test("clicking the recovery-anchor entry actually reads older turns and clears t
   await entry
     .getByRole("button", { name: "加载更早消息", exact: true })
     .click();
-  await expect.poll(async () => (await readPaging(page)).loading).toBe(false);
-  const paging = await readPaging(page);
-  expect(paging.error).toBe("");
-  // A consumed anchor means the recovery page really landed.
-  expect(paging.anchor).toBeNull();
+  await expect.poll(() => readPaging(page)).toMatchObject({
+    anchor: null,
+    loading: false,
+    error: "",
+  });
+  await viewport.focus();
+  await page.keyboard.press("Home");
+  await expect(page.getByText(restoredReply, { exact: true })).toBeInViewport();
   expect(
     fixture.calls.filter((call) => call.path.endsWith("/thread/turns/list"))
       .length,
@@ -194,11 +229,217 @@ test("a failed earlier page shows its reason and a retry recovers the pagination
     exact: true,
   });
   await expect(retry).toBeEnabled();
+  await expect(retry).toBeFocused();
 
   fail = false;
   await retry.click();
   await expect.poll(async () => (await readPaging(page)).error).toBe("");
   await expect(entry.getByRole("status")).toHaveCount(0);
+  expect(noWrites(fixture)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("keyboard paging retains a focused retry until the last page and then returns focus to the transcript", async ({
+  page,
+}) => {
+  const { fixture, errors, viewport } = await prepare(page);
+  const editor = page.locator(".session-codex-composer [contenteditable=true]");
+  await editor.fill("翻阅历史时保留的草稿");
+  await viewport.focus();
+  await page.keyboard.press("Home");
+  await expect
+    .poll(() => viewport.evaluate((el) => el.scrollTop))
+    .toBeLessThanOrEqual(1);
+  await expect(page.getByText("阅读消息 0", { exact: true })).toBeInViewport();
+
+  let finishPage!: () => void;
+  const pendingPage = new Promise<void>((resolve) => (finishPage = resolve));
+  let reads = 0;
+  await page.route("**/api/codex/thread/turns/list**", async (route) => {
+    if (route.request().postDataJSON()?.cursor !== "keyboard-final-page")
+      return route.fallback();
+    reads++;
+    await pendingPage;
+    await route.fulfill({
+      json: {
+        data: Array.from({ length: 14 }, (_, index) => ({
+          id: `keyboard-older-${index}`,
+          status: "completed",
+          items: [
+            {
+              id: `keyboard-reply-${index}`,
+              type: "agentMessage",
+              text: `键盘补读的旧回复 ${index}`,
+            },
+          ],
+        })),
+        nextCursor: null,
+        backwardsCursor: null,
+      },
+    });
+  });
+  const entry = page.locator(".session-earlier-history");
+  const retry = entry.getByRole("button", { name: "重试加载更早消息" });
+  try {
+    await setPaging(page, {
+      cursors: { "ux-0": "keyboard-final-page" },
+      trimmedHistoryAnchors: {},
+      earlierErrors: { "ux-0": "fixture interrupted page" },
+    });
+    await expect(retry).toBeInViewport();
+    await page.keyboard.press("Tab");
+    await expect(retry).toBeFocused();
+    // A paging gesture can arrive immediately after keyboard navigation.
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => reads).toBe(1);
+    const loading = entry.getByRole("button", { name: "正在加载更早消息…" });
+    await expect(loading).toBeFocused();
+    await expect(loading).toBeDisabled();
+    await page.keyboard.press("Space");
+    expect(reads).toBe(1);
+
+    finishPage();
+    await expect(entry).toHaveCount(0);
+    await expect(viewport).toBeFocused();
+    const offset = () => viewport.evaluate((el) => el.scrollTop);
+    await expect.poll(offset).toBeGreaterThan(50);
+    await expect(page.getByText("阅读消息 0", { exact: true })).toBeInViewport();
+    const restoredOffset = await offset();
+    await page.keyboard.press("PageUp");
+    await expect.poll(offset).toBeLessThan(restoredOffset - 20);
+    await expect(editor).toHaveText("翻阅历史时保留的草稿");
+    expect(noWrites(fixture)).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally {
+    finishPage();
+  }
+});
+
+for (const width of [1440, 390]) {
+  test(`Tab skips the hidden history pager and keeps the reply action visible at ${width}px`, async ({
+    page,
+  }, info) => {
+    const { fixture, errors, viewport } = await prepare(page, { width });
+    await setPaging(page, {
+      cursors: { "ux-0": "offscreen-older-page" },
+      earlierErrors: { "ux-0": "fixture pauses automatic paging" },
+    });
+    const retry = viewport.getByRole("button", { name: "重试加载更早消息" });
+    await expect
+      .poll(() =>
+        viewport.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        ),
+      )
+      .toBeLessThanOrEqual(1);
+    await expect(retry).toHaveCount(1);
+    await expect(retry).not.toBeInViewport();
+    await viewport.focus();
+    await page.keyboard.press("Tab");
+    const settled = await viewport.evaluate(async (el) => {
+      // Let the native focus scroll and any follow-to-bottom frame finish.
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+      const focused = el.ownerDocument.activeElement;
+      return {
+        pane: el.getBoundingClientRect().toJSON(),
+        gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+        focus: focused?.getBoundingClientRect().toJSON(),
+        label: focused?.getAttribute("aria-label") ?? focused?.textContent,
+      };
+    });
+    await writeFile(
+      info.outputPath("latest-tab-focus.json"),
+      JSON.stringify(settled, null, 2),
+    );
+    expect(settled.gap).toBeLessThan(settled.pane.height);
+    const focused = viewport.locator("button:focus-visible");
+    await expect(focused).toBeInViewport();
+    await expect(focused).toHaveAccessibleName("复制回复");
+    if (settled.gap > 1)
+      await expect(
+        page.getByRole("button", { name: "回到最新", exact: true }),
+      ).toBeInViewport();
+
+    await viewport.focus();
+    await page.keyboard.press("Home");
+    await expect(retry).toBeInViewport();
+    await page.keyboard.press("Tab");
+    await expect(retry).toBeFocused();
+    await expect(retry).toBeInViewport();
+    expect(noWrites(fixture)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+test("Tab reaches the history pager when the short transcript fits on screen", async ({
+  page,
+}) => {
+  const { viewport } = await prepare(page, { rowCount: 3 });
+  await setPaging(page, {
+    cursors: { "ux-0": "visible-older-page" },
+    earlierErrors: { "ux-0": "fixture pauses automatic paging" },
+  });
+  const retry = viewport.getByRole("button", { name: "重试加载更早消息" });
+  await expect(retry).toBeInViewport();
+  await viewport.focus();
+  await page.keyboard.press("Tab");
+  await expect(retry).toBeFocused();
+  await expect(retry).toBeInViewport();
+});
+
+test("keyboard focus returns to the reading region if a loaded page moves its pager offscreen", async ({
+  page,
+}) => {
+  const { fixture, errors, viewport } = await prepare(page);
+  const anchor = page.getByText("阅读消息 0", { exact: true });
+  let reads = 0;
+  await page.route("**/api/codex/thread/turns/list**", async (route) => {
+    if (route.request().postDataJSON()?.cursor !== "keyboard-older-page")
+      return route.fallback();
+    reads++;
+    await route.fulfill({
+      json: {
+        data: Array.from({ length: 14 }, (_, index) => ({
+          id: `keyboard-first-page-turn-${index}`,
+          status: "completed",
+          items: [
+            {
+              id: `keyboard-first-page-reply-${index}`,
+              type: "agentMessage",
+              text: `键盘先补读的历史 ${index}`,
+            },
+          ],
+        })),
+        nextCursor: "keyboard-next-older-page",
+        backwardsCursor: null,
+      },
+    });
+  });
+  await setPaging(page, {
+    cursors: { "ux-0": "keyboard-older-page" },
+    earlierErrors: { "ux-0": "fixture pauses automatic paging" },
+  });
+  await viewport.focus();
+  await page.keyboard.press("Home");
+  const retry = viewport.getByRole("button", { name: "重试加载更早消息" });
+  await expect(retry).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Tab");
+  await expect(retry).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => readPaging(page)).toMatchObject({
+    cursor: "keyboard-next-older-page",
+    loading: false,
+    error: "",
+  });
+  const pager = viewport.getByRole("button", { name: "加载更早消息", exact: true });
+  await expect(pager).toHaveCount(1);
+  await expect(pager).not.toBeInViewport();
+  await expect(anchor).toBeInViewport();
+  await expect(viewport).toBeFocused();
+  expect(reads).toBe(1);
   expect(noWrites(fixture)).toEqual([]);
   expect(errors).toEqual([]);
 });

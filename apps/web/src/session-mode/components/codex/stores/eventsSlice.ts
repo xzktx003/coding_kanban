@@ -24,6 +24,10 @@ import {
 } from "@session/services/codexTranscriptMemoryBudget";
 import { recordTranscriptTraffic } from "@session/services/sessionMemoryPressure";
 import { nativeRetryReason } from "@session/utils/nativeRetryReason";
+import {
+  agentMessageBodyPriority,
+  agentMessageWithPartialText,
+} from "@session/utils/agentMessageBody";
 import { appendTranscriptEvent, type DeltaEvent } from "./eventUtils";
 import type { CodexStore, EventsSlice, TurnTiming } from "./types";
 
@@ -223,63 +227,70 @@ export const createEventsSlice: StateCreator<
           streamingAgentMessages = { ...streamingAgentMessages };
         delete streamingAgentMessages[threadId];
       };
-      if (
-        streaming &&
-        event.method === "item/completed" &&
-        event.params.turnId === streaming.turnId &&
-        event.params.item.type === "agentMessage" &&
-        event.params.item.id === streaming.itemId
-      ) {
-        clearStreaming();
-      } else if (
-        streaming &&
-        event.method === "turn/completed" &&
-        event.params.turn.id === streaming.turnId
-      ) {
-        const hasFinalSnapshot = event.params.turn.items.some(
-          (item) =>
-            item.type === "agentMessage" && item.id === streaming.itemId,
-        );
-        const partialText = streaming.preview
-          ? materializeStreamingTextPreview(streaming.preview)
-          : `${streaming.segments.join("")}${streaming.current}`;
-        if (!hasFinalSnapshot && partialText) {
-          // Some interrupted turns omit item/completed. Preserve the partial
-          // answer once as a transcript delta before releasing its live buffer.
-          filteredEvents = appendTranscriptEvent(filteredEvents, {
-            method: "item/agentMessage/delta",
-            params: {
-              threadId,
-              turnId: streaming.turnId,
-              itemId: streaming.itemId,
-              delta: partialText,
-            },
-          } as ServerNotification);
-        }
-        clearStreaming();
-      } else if (
-        streaming &&
-        ((event.method === "error" &&
-          !event.params.willRetry &&
-          event.params.turnId === streaming.turnId) ||
+      if (streaming) {
+        const turn =
+          event.method === "turn/completed" &&
+          event.params.turn.id === streaming.turnId
+            ? event.params.turn
+            : undefined;
+        const item =
+          event.method === "item/completed" &&
+          event.params.turnId === streaming.turnId &&
+          event.params.item.type === "agentMessage" &&
+          event.params.item.id === streaming.itemId
+            ? event.params.item
+            : turn?.items.find(
+                (candidate) =>
+                  candidate.type === "agentMessage" &&
+                  candidate.id === streaming.itemId,
+              );
+        const failed =
+          (event.method === "error" &&
+            !event.params.willRetry &&
+            event.params.turnId === streaming.turnId) ||
           (event.method === "thread/status/changed" &&
             event.params.status.type === "systemError" &&
-            state.turnTimingMap[threadId]?.turnId === streaming.turnId))
-      ) {
-        const partialText = streaming.preview
-          ? materializeStreamingTextPreview(streaming.preview)
-          : `${streaming.segments.join("")}${streaming.current}`;
-        if (partialText)
-          filteredEvents = appendTranscriptEvent(filteredEvents, {
-            method: "item/agentMessage/delta",
-            params: {
-              threadId,
-              turnId: streaming.turnId,
-              itemId: streaming.itemId,
-              delta: partialText,
-            },
-          } as ServerNotification);
-        clearStreaming();
+            state.turnTimingMap[threadId]?.turnId === streaming.turnId);
+        if (item || turn || failed) {
+          if (
+            (!item || agentMessageBodyPriority(item) === 0) &&
+            !isCodexTranscriptDormant(threadId)
+          ) {
+            const partialText = streaming.preview
+              ? materializeStreamingTextPreview(streaming.preview)
+              : `${streaming.segments.join("")}${streaming.current}`;
+            if (item?.type === "agentMessage" && /\S/.test(partialText)) {
+              const reply = agentMessageWithPartialText(item, partialText);
+              if (event.method === "item/completed")
+                event = { ...event, params: { ...event.params, item: reply } };
+              else if (event.method === "turn/completed")
+                event = {
+                  ...event,
+                  params: {
+                    ...event.params,
+                    turn: {
+                      ...event.params.turn,
+                      items: event.params.turn.items.map((candidate) =>
+                        candidate === item ? reply : candidate,
+                      ),
+                    },
+                  },
+                };
+            } else if (!item && partialText) {
+              // Interrupted turns may omit the item snapshot entirely.
+              filteredEvents = appendTranscriptEvent(filteredEvents, {
+                method: "item/agentMessage/delta",
+                params: {
+                  threadId,
+                  turnId: streaming.turnId,
+                  itemId: streaming.itemId,
+                  delta: partialText,
+                },
+              });
+            }
+          }
+          clearStreaming();
+        }
       }
       // Each retry emits another error, so keeping them out of the transcript
       // is what stops "Reconnecting... 1/5" from stacking up five lines.

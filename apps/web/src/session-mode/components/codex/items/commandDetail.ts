@@ -1,7 +1,7 @@
 import { authHeaders, buildUrl } from "@session/hooks/runtime";
 import { openEventStream } from "@session/lib/eventStream";
 import { usePairingStore } from "@session/stores/usePairingStore";
-import type { ThreadItem } from "@session/bindings/v2";
+import type { FileUpdateChange, ThreadItem } from "@session/bindings/v2";
 
 // This is an observed browser generation, never a server epoch or writer lease.
 export type CommandDetailTarget = {
@@ -25,8 +25,22 @@ export type McpDetailTarget = Omit<CommandDetailTarget, "expectedType"> & {
   expectedType: "mcpToolCall";
 };
 export type McpDetailItem = Extract<ThreadItem, { type: "mcpToolCall" }>;
-type DetailTarget = CommandDetailTarget | McpDetailTarget;
-type DetailItem = CommandDetailItem | McpDetailItem;
+export type FileChangeDetailTarget = Omit<
+  CommandDetailTarget,
+  "expectedType"
+> & {
+  expectedType: "fileChange";
+};
+export type FileChangeDetailItem = {
+  type: "fileChange";
+  id: string;
+  changes: unknown[] | Record<string, unknown>;
+};
+type DetailTarget =
+  | CommandDetailTarget
+  | McpDetailTarget
+  | FileChangeDetailTarget;
+type DetailItem = CommandDetailItem | McpDetailItem | FileChangeDetailItem;
 export type CommandDetailFailure = "busy" | "identity" | "incomplete";
 const record = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
@@ -47,6 +61,15 @@ function validated(value: unknown, target: DetailTarget): DetailItem {
   )
     throw Error("incomplete");
   const i = value.item;
+  if (target.expectedType === "fileChange") {
+    if (
+      i.id !== target.itemId ||
+      i.type !== "fileChange" ||
+      !(Array.isArray(i.changes) || record(i.changes))
+    )
+      throw Error("incomplete");
+    return i as FileChangeDetailItem;
+  }
   if (target.expectedType === "mcpToolCall") {
     if (
       i.id !== target.itemId ||
@@ -73,6 +96,41 @@ function validated(value: unknown, target: DetailTarget): DetailItem {
   )
     throw Error("incomplete");
   return i as CommandDetailItem;
+}
+
+/** Native snapshots can hold the file changes as a list or a keyed object. */
+export function selectSavedFileDiff(
+  item: FileChangeDetailItem,
+  path: string,
+  type: FileUpdateChange["kind"]["type"],
+  movePath: string | null,
+): { diff: string } | "identity" | "incomplete" {
+  const { changes } = item;
+  const matches = Array.isArray(changes)
+    ? changes.filter((change) => record(change) && change.path === path)
+    : Object.hasOwn(changes, path)
+      ? [changes[path]]
+      : [];
+  const change = matches[0];
+  if (matches.length !== 1 || !record(change)) return "identity";
+  const kind = record(change.kind) ? change.kind : change;
+  const savedType = typeof change.kind === "string" ? change.kind : kind.type;
+  if (
+    savedType !== type ||
+    (type === "update" && (kind.move_path ?? null) !== movePath)
+  )
+    return "identity";
+  const diff =
+    typeof change.diff === "string" && change.diff.length > 0
+      ? change.diff
+      : typeof change.unified_diff === "string"
+        ? change.unified_diff
+        : typeof change.content === "string"
+          ? change.content
+          : change.diff;
+  if (typeof diff !== "string" || change.transcriptMetadataOnly === true)
+    return "incomplete";
+  return { diff };
 }
 type Owner = { invalidate: () => void };
 type Job = {
@@ -154,7 +212,9 @@ function openSelectedItemDetail(
     !validId(target.threadId) ||
     !validId(target.turnId) ||
     !validId(target.itemId) ||
-    !["commandExecution", "mcpToolCall"].includes(target.expectedType)
+    !["commandExecution", "mcpToolCall", "fileChange"].includes(
+      target.expectedType,
+    )
   ) {
     callbacks.failure("identity");
     return () => {};
@@ -269,5 +329,19 @@ export function openMcpDetail(
   return openSelectedItemDetail(target, {
     ...callbacks,
     success: (item) => callbacks.success(item as McpDetailItem),
+  });
+}
+
+export function openFileChangeDetail(
+  target: FileChangeDetailTarget,
+  callbacks: {
+    success: (item: FileChangeDetailItem) => void;
+    failure: (kind: CommandDetailFailure) => void;
+    invalidate: () => void;
+  },
+) {
+  return openSelectedItemDetail(target, {
+    ...callbacks,
+    success: (item) => callbacks.success(item as FileChangeDetailItem),
   });
 }

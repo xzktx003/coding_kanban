@@ -152,6 +152,11 @@ export const fr = {
     noResults: "Aucune compétence correspondante trouvée",
   },
   thread: {
+    transcript: {
+      region: "Conversation",
+      latest: "Revenir au dernier message",
+      latestWithNewMessages: "Nouveaux messages, revenir au dernier message",
+    },
     accountUsage: {
       configNotices: "Messages de configuration",
       file: "Fichier",
@@ -272,6 +277,7 @@ export const fr = {
       webLeading: "A recherché sur le Web",
       webFollowing: "a recherché sur le Web",
       thinking: "Réflexion en cours",
+      waitingForAnswer: "En attente de votre réponse",
       editing: "Modification des fichiers",
       searchingQuery: "Recherche de {{query}} sur le Web",
       activity: "Activité",
@@ -438,6 +444,8 @@ export const fr = {
       expandPlan: "Développer le plan",
     },
     fileChanges: {
+      detailIdentity: "Impossible de vérifier que ce fichier fait partie de la modification",
+      diffTooLarge: "Le diff est trop volumineux pour l’aperçu. Vous pouvez copier le patch complet.",
       viewFile: "Ouvrir le fichier {{filename}}",
       editedFilesUnknown: "Fichiers modifiés",
       editedSingle: "{{filename}} modifié",

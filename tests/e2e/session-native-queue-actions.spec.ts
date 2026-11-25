@@ -183,6 +183,165 @@ async function edit(page: Page, text: string) {
   await editor.fill(text);
   await page.getByRole("button", { name: "保存消息", exact: true }).click();
 }
+
+test("Escape returns a keyboard queue edit to its row without altering either draft", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const fixture = await nativeQueueFixture();
+  try {
+    await setup(page, fixture);
+    const draft = page.locator(".session-codex-composer [contenteditable=true]").first();
+    await draft.fill("仍在编辑的新消息");
+    const trigger = page.getByRole("button", { name: "排队消息操作 1", exact: true });
+    await trigger.press("ArrowDown");
+    await expect(page.getByRole("menuitem", { name: "编辑消息", exact: true })).toBeFocused();
+    await page.keyboard.press("Enter");
+    const editor = page.getByRole("textbox", { name: "编辑排队消息", exact: true });
+    await expect(editor).toBeFocused();
+    await editor.fill("放弃本次队列编辑");
+    await editor.press("Escape");
+    await expect(editor).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expect(draft).toHaveText("仍在编辑的新消息");
+    expect(fixture.state.items[0].input).toEqual([{ type: "text", text: "保存的排队消息" }]);
+    expect(fixture.calls.filter(({ method }) => method === "thread/queue/update")).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("queue edit shares validation between its save button and keyboard shortcut", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const fixture = await nativeQueueFixture();
+  try {
+    await setup(page, fixture);
+    const draft = page.locator(".session-codex-composer [contenteditable=true]").first();
+    await draft.fill("独立的新草稿");
+    const trigger = page.getByRole("button", { name: "排队消息操作 1", exact: true });
+    await trigger.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    const editor = page.getByRole("textbox", { name: "编辑排队消息", exact: true });
+    const save = page.getByRole("button", { name: "保存消息", exact: true });
+    await expect(editor).toBeFocused();
+    await editor.fill("   ");
+    await expect(save).toBeDisabled();
+    const invalid = page.waitForRequest((request) =>
+      request.method() === "POST" && request.url().endsWith("/api/session/followups/change"),
+    { timeout: 800 }).catch(() => null);
+    await editor.press("Control+Enter");
+    expect(await invalid).toBeNull();
+    await expect(editor).toBeFocused();
+    await editor.fill("通过快捷键保存的消息");
+    await editor.press("Control+Enter");
+    await expect(editor).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    expect(fixture.state.items[0].input).toEqual([
+      { type: "text", text: "通过快捷键保存的消息", text_elements: [] },
+    ]);
+    expect(fixture.calls.filter(({ method }) => method === "thread/queue/update")).toHaveLength(1);
+    await expect(draft).toHaveText("独立的新草稿");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("an acknowledged queue edit preserves a newer composer focus", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const fixture = await nativeQueueFixture();
+  let release = () => {};
+  let writes = 0;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await setup(page, fixture);
+    await page.route("**/api/session/followups/change", async (route) => {
+      writes++;
+      await waiting;
+      return route.fallback();
+    });
+    const trigger = page.getByRole("button", { name: "排队消息操作 1", exact: true });
+    await trigger.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    const edit = page.getByRole("textbox", { name: "编辑排队消息", exact: true });
+    await edit.fill("等待回执的队列修改");
+    const save = page.getByRole("button", { name: "保存消息", exact: true });
+    const request = page.waitForRequest("**/api/session/followups/change");
+    await save.press("Enter");
+    await request;
+    await expect(save).toBeDisabled();
+    await expect(save).toBeFocused();
+    await page.keyboard.press("Enter");
+    const draft = page.locator(".session-codex-composer [contenteditable=true]").first();
+    await draft.fill("等待期间继续写的新草稿");
+    await expect(draft).toBeFocused();
+    release();
+    await expect(edit).toHaveCount(0);
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveText("等待期间继续写的新草稿");
+    expect(writes).toBe(1);
+    expect(fixture.calls.filter(({ method }) => method === "thread/queue/update")).toHaveLength(1);
+  } finally {
+    release();
+    await fixture.close();
+  }
+});
+
+test("queue details return focus to the exact row that opened them", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const fixture = await nativeQueueFixture();
+  fixture.state.items.push({
+    id: "second",
+    clientUserMessageId: "external-second",
+    input: [{ type: "text", text: "另一条排队消息" }],
+  });
+  try {
+    await setup(page, fixture);
+    const trigger = page.getByRole("button", { name: "排队消息操作 2", exact: true });
+    await trigger.press("ArrowDown");
+    await expect(page.getByRole("menuitem", { name: "编辑消息", exact: true })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitem", { name: "查看发送配置与上下文", exact: true })).toBeFocused();
+    await page.keyboard.press("Enter");
+    const panel = page.getByRole("dialog", { name: "待发送消息 · 2", exact: true });
+    await expect(panel).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    expect(fixture.calls.filter(({ method }) => /queue\/(update|delete|start)/.test(method))).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test.describe("queue details on a phone", () => {
+  test.use({ viewport: { width: 393, height: 852 }, hasTouch: true, isMobile: true });
+
+  test("Escape cancels the inline edit before closing the queue panel", async ({ page }) => {
+    const fixture = await nativeQueueFixture();
+    try {
+      await setup(page, fixture);
+      const open = page.getByRole("button", { name: "查看发送配置与上下文", exact: true });
+      await open.tap();
+      const panel = page.getByRole("dialog", { name: "待发送消息 · 1", exact: true });
+      const trigger = panel.getByRole("button", { name: "排队消息操作 1", exact: true });
+      await trigger.tap();
+      await page.getByRole("menuitem", { name: "编辑消息", exact: true }).tap();
+      const editor = panel.getByRole("textbox", { name: "编辑排队消息", exact: true });
+      await expect(editor).toBeFocused();
+      await editor.fill("编辑中的临时文字");
+      await editor.press("Escape");
+      await expect(panel).toBeVisible();
+      await expect(editor).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+      await expect(open).toBeFocused();
+      expect(fixture.state.items[0].input).toEqual([{ type: "text", text: "保存的排队消息" }]);
+      expect(fixture.calls.filter(({ method }) => method === "thread/queue/update")).toEqual([]);
+    } finally {
+      await fixture.close();
+    }
+  });
+});
+
 for (const width of [1440, 393]) {
   test(`last native queue deletion keeps an explicit undo confirmation after rail exits at ${width}`, async ({
     page,

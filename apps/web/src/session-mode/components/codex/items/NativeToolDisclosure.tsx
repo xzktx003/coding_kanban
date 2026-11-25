@@ -12,6 +12,7 @@ export function NativeToolDisclosure({
   children,
   className = "",
   defaultExpanded = false,
+  onExpandedChange,
 }: {
   icon?: ReactNode;
   summary: ReactNode;
@@ -20,6 +21,7 @@ export function NativeToolDisclosure({
   children?: ReactNode;
   className?: string;
   defaultExpanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
 }) {
   const id = useId(),
     [expanded, setExpanded] = useTranscriptState(
@@ -49,7 +51,11 @@ export function NativeToolDisclosure({
               accessibleLabel ??
               (typeof summary === "string" ? summary : undefined)
             }
-            onClick={() => setExpanded((v) => !v)}
+            onClick={() => {
+              const next = !expanded;
+              onExpandedChange?.(next);
+              setExpanded(next);
+            }}
           >
             <span className="sr-only">{accessibleLabel ?? summary}</span>
           </button>

@@ -76,42 +76,55 @@ export function createSideChat(
   }).catch(() => {});
   return task;
 }
-export async function runConversationReview(
+export function runConversationReview(
   threadId: string,
   delivery: "inline" | "detached",
   target: ReviewTarget,
+) {
+  return resolveConversationReview(threadId, { delivery, target: structuredClone(target) });
+}
+
+export function reconcileConversationReview(threadId: string, operationId: string) {
+  return resolveConversationReview(threadId, { operationId });
+}
+
+async function resolveConversationReview(
+  threadId: string,
+  request: { delivery: "inline" | "detached"; target: ReviewTarget } | { operationId: string },
 ): Promise<string> {
   const scope = captureCodexOperationScope();
   const timingBefore = useCodexStore.getState().turnTimingMap;
-  const capturedTarget = structuredClone(target);
   const capturedCwd =
     useCodexStore.getState().threads.find((t) => t.id === threadId)?.cwd ??
     useAgentCenterStore
       .getState()
       .cards.find((c) => c.id === threadId && c.kind === "codex")?.cwd;
-  if (delivery === "inline" && codexRuntimeState(useCodexStore.getState(), threadId).running)
+  const recovering = "operationId" in request;
+  if (!recovering && request.delivery === "inline" && codexRuntimeState(useCodexStore.getState(), threadId).running)
     throw new Error("当前任务运行中，请选择独立审查");
-  const result = await lifecycleMutation("review", threadId, { delivery, target: capturedTarget });
+  const result = recovering
+    ? await lifecycleMutation("review", threadId, {}, request.operationId)
+    : await lifecycleMutation("review", threadId, request);
   if (!isCodexOperationScopeCurrent(scope)) throw new Error("账号或运行服务已变化，审查回执已保留，请核对原会话。");
   if (!result.reviewThreadId || !result.turn?.id)
     throw new Error("服务未返回审查会话");
   const id = result.reviewThreadId;
   const turn = result.turn;
-  if (capturedCwd && !result.reconciled)
+  if (capturedCwd && !recovering && !result.reconciled)
     useSavedTurnReviewStore.getState().captureReviewScope({
       requestThreadId: threadId,
       reviewThreadId: id,
       turnId: result.turn.id,
       cwd: capturedCwd,
-      target: capturedTarget,
+      target: request.target,
     });
   const beforeTiming = timingBefore[id];
   useCodexStore.setState((s) => {
+    const current = s.turnTimingMap[id];
     if (
-      s.turnTimingMap[id] &&
-      s.turnTimingMap[id] !== beforeTiming &&
-      (s.turnTimingMap[id].turnId !== turn.id ||
-        s.turnTimingMap[id].status !== "inProgress")
+      current &&
+      ((current.turnId === turn.id && current.status !== "inProgress") ||
+        (current.turnId !== turn.id && (current !== beforeTiming || recovering || result.reconciled)))
     )
       return s;
     return {
@@ -133,7 +146,7 @@ export async function runConversationReview(
       },
     };
   });
-  if (delivery === "detached") {
+  if (id !== threadId) {
     const cwd = capturedCwd;
     useAgentCenterStore
       .getState()

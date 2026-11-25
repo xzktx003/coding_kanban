@@ -2,13 +2,13 @@ import { expect, test } from "@playwright/test";
 import { setup } from "./session-composer-v2-fixture";
 import type { ThreadSettingsUpdatedNotification } from "../../apps/web/src/session-mode/bindings/v2";
 
-test("approval-for-me reaches the queued native turn without expanding permissions", async ({
+test("approval-for-me reaches the queued native turn from more permissions", async ({
   page,
 }) => {
   const f = await setup(page);
   try {
     await page.locator(".session-access-trigger").first().click();
-    await page.getByRole("button", { name: "更多权限", exact: true }).click();
+    await page.getByRole("menuitem", { name: "更多权限", exact: true }).click();
     await expect(
       page.getByRole("menuitemradio", { name: /^帮我批准/ }),
     ).toBeDisabled();
@@ -67,7 +67,7 @@ test("approval-for-me reaches the queued native turn without expanding permissio
     await page
       .getByRole("button", { name: "执行权限：请求批准", exact: true })
       .click();
-    await page.getByRole("button", { name: "更多权限", exact: true }).click();
+    await page.getByRole("menuitem", { name: "更多权限", exact: true }).click();
     const autoReview = page.getByRole("menuitemradio", { name: /^帮我批准/ });
     await expect(autoReview).toBeEnabled();
     await autoReview.click();

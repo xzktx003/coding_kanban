@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { captureTranscriptReadingPosition } from "./transcriptReadingPosition";
+import {
+  captureTranscriptReadingPosition,
+  followingWouldHideFocus,
+} from "./transcriptReadingPosition";
 
 function viewport() {
   const element = document.createElement("div");
@@ -73,5 +76,45 @@ describe("transcript reading snapshots", () => {
     appendRow(element, "above", 10, 100);
     appendRow(element, "below", 300, 460);
     expect(captureTranscriptReadingPosition(element, false)).toBeUndefined();
+  });
+});
+
+describe("keyboard focus during latest following", () => {
+  it("uses the card list's clip and only protects focus in the current transcript", () => {
+    const { element, rect } = viewport();
+    const list = document.createElement("div");
+    list.className = "session-card-list";
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue({
+      top: 150,
+      bottom: 290,
+    } as DOMRect);
+    const pageHeight = vi.spyOn(document.documentElement, "clientHeight", "get");
+    pageHeight.mockReturnValue(400);
+    const button = document.createElement("button");
+    const composer = document.createElement("button");
+    vi.spyOn(button, "matches").mockImplementation((selector) =>
+      selector === ":focus-visible",
+    );
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue({
+      top: 174,
+      bottom: 194,
+      height: 20,
+    } as DOMRect);
+    element.append(button);
+    list.append(element, composer);
+    document.body.append(list);
+
+    try {
+      button.focus();
+      expect(followingWouldHideFocus(element, element.scrollTop + 43)).toBe(false);
+      expect(followingWouldHideFocus(element, element.scrollTop + 44)).toBe(true);
+      rect.mockClear();
+      composer.focus();
+      expect(followingWouldHideFocus(element, element.scrollTop + 100)).toBe(false);
+      expect(rect).not.toHaveBeenCalled();
+    } finally {
+      list.remove();
+      pageHeight.mockRestore();
+    }
   });
 });

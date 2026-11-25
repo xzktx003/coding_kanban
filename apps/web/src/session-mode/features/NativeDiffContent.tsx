@@ -80,6 +80,7 @@ export function NativeDiffContent({
   renderAnnotation,
   renderHunkActions,
   wrap = false,
+  scrollLabel,
   hunkPresentation = "raw",
 }: {
   lines: DiffLine[];
@@ -92,6 +93,7 @@ export function NativeDiffContent({
   renderAnnotation?: (location: { side: "old" | "new"; line: number }) => ReactNode;
   renderHunkActions?: (hunkIndex: number) => ReactNode;
   wrap?: boolean;
+  scrollLabel?: string;
   hunkPresentation?: "raw" | "line-info";
 }) {
   const [highlight, setHighlight] = useState<{ old: HighlightResult | null; new: HighlightResult | null }>({ old: null, new: null });
@@ -277,7 +279,30 @@ export function NativeDiffContent({
         )
     );
   })() : renderLine(index);
-  return <div ref={viewport} className={`codex-native-diff-content${split ? " codex-diff-split" : ""}${virtual ? " codex-diff-virtual" : ""}`} data-diff-split={split || undefined} data-diff-wrap={wrap || undefined} data-diff-virtual={virtual || undefined}>
+  return <div
+    ref={viewport}
+    className={`codex-native-diff-content${split ? " codex-diff-split" : ""}${virtual ? " codex-diff-virtual" : ""}`}
+    role={scrollLabel ? "region" : undefined}
+    aria-label={scrollLabel}
+    tabIndex={scrollLabel ? 0 : undefined}
+    onKeyDown={scrollLabel ? (event) => {
+      if (
+        event.target !== event.currentTarget ||
+        event.defaultPrevented ||
+        event.nativeEvent.isComposing ||
+        event.shiftKey ||
+        (event.key !== "Home" && event.key !== "End")
+      ) return;
+      event.preventDefault();
+      const body = event.currentTarget;
+      if (event.key === "Home") body.scrollTop = 0;
+      else if (virtual) virtualizer.scrollToIndex(count - 1, { align: "end" });
+      else body.scrollTop = body.scrollHeight;
+    } : undefined}
+    data-diff-split={split || undefined}
+    data-diff-wrap={wrap || undefined}
+    data-diff-virtual={virtual || undefined}
+  >
     {virtual ? <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>{virtualizer.getVirtualItems().map((row) => <div key={row.key} data-index={row.index} ref={virtualizer.measureElement} style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${row.start}px)` }}>{renderRow(row.index)}</div>)}</div> : Array.from({ length: count }, (_, index) => renderRow(index))}
   </div>;
 }

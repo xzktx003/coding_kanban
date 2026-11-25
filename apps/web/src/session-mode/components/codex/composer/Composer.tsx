@@ -171,9 +171,10 @@ export function Composer({
     submit: () => Promise<void>;
   } | null>(null);
   const preferences = useFollowupSettingsStore();
-  const [reviewOpen, setReviewOpenState] = useState(false);
-  const reviewScope = useRef<ReturnType<typeof captureCodexOperationScope> | null>(null);
-  const setReviewOpen = (open: boolean) => { if (open) reviewScope.current = captureCodexOperationScope(); setReviewOpenState(open); };
+  const [reviewTarget, setReviewTarget] = useState<{
+    threadId: string;
+    scope: ReturnType<typeof captureCodexOperationScope>;
+  } | null>(null);
   const dictationControl = useRef<BrowserDictationControl | null>(null);
   const [dictationPhase, setDictationPhase] = useState<BrowserDictationPhase>("idle");
   const voiceControl = useRef<RealtimeVoiceControl | null>(null);
@@ -246,7 +247,7 @@ export function Composer({
   const [modelOwner, setModelOwner] = useState<string | null>(null);
   useEffect(() => {
     setSlashDialog(null);
-    setReviewOpen(false);
+    setReviewTarget(null);
     setDetailsOwner(null);
     setModelOwner(null);
     setGoalReplacement(null);
@@ -561,6 +562,19 @@ export function Composer({
     }
     const submittedIds = attachments.attachments.map((a) => a.id);
     const snapshot = readDraft(owner);
+    const steerCurrentTurn = !!currentThreadId && !!currentTurnId && running &&
+      requestedMode === "steer" && !creatingGoal && !overrideSend;
+    const verifyDraft = async () => {
+      await composerDrafts.flush(owner);
+      const current = readDraft(owner);
+      if (
+        current.revision !== snapshot.revision ||
+        current.writeId !== snapshot.writeId ||
+        current.text !== snapshot.text ||
+        !composerDrafts.matches(owner, capturedContexts)
+      )
+        throw new Error("草稿在保存期间已变化，请核对当前内容后再发送");
+    };
     let submittedOwner = owner;
     const clearSubmitted = () => {
       const current = readDraft(submittedOwner);
@@ -601,17 +615,11 @@ export function Composer({
       let goalRequestStarted = false;
       let firstGoalTurnAccepted = false;
       try {
-        if (settingsCapture)
-          await flushThreadModelSettings(settingsCapture.threadId, settingsCapture);
-        await composerDrafts.flush(owner);
-        const currentDraft = readDraft(owner);
-        if (
-          currentDraft.revision !== snapshot.revision ||
-          currentDraft.writeId !== snapshot.writeId ||
-          currentDraft.text !== snapshot.text ||
-          !composerDrafts.matches(owner, capturedContexts)
-        )
-          throw new Error("草稿在保存期间已变化，请核对当前内容后再发送");
+        if (!steerCurrentTurn) {
+          if (settingsCapture)
+            await flushThreadModelSettings(settingsCapture.threadId, settingsCapture);
+          await verifyDraft();
+        }
         if (
           !creatingGoal &&
           running &&
@@ -755,7 +763,15 @@ export function Composer({
           parameters,
           deliveryContexts,
           [...submittedMentions, ...submittedPluginMentions],
-          settingsCapture,
+          {
+            settingsCapture,
+            ...(steerCurrentTurn ? {
+              verifyDraft,
+              onSteeringEcho: richDraft.expanded
+                ? () => composerDrafts.setExpanded(owner, false)
+                : undefined,
+            } : {}),
+          },
         );
         onAfterSend?.(targetThreadId, text);
         setDeliveryNotice({
@@ -1025,12 +1041,12 @@ export function Composer({
           }}
         />
       )}
-      {reviewOpen && (
-        <DeferredComposerPanel label="代码审查" onClose={() => setReviewOpen(false)}>
+      {reviewTarget && (
+        <DeferredComposerPanel label="代码审查" onClose={() => setReviewTarget(null)}>
         <ReviewDialog
-          threadId={currentThreadId}
-          onClose={() => setReviewOpen(false)}
-          targetScope={reviewScope.current ?? undefined}
+          threadId={reviewTarget.threadId}
+          onClose={() => setReviewTarget(null)}
+          targetScope={reviewTarget.scope}
         />
         </DeferredComposerPanel>
       )}
@@ -1104,6 +1120,7 @@ export function Composer({
               <div className="session-composer-policy flex items-center">
                 <ComposerMenu
                   owner={owner}
+                  subagentRoot={currentThreadId}
                   onImageFilesSelected={attachments.addFiles}
                   onImagesSelected={attachments.addPaths}
                   onFilesSelected={appendFileLinks}
@@ -1199,7 +1216,10 @@ export function Composer({
                         disabled={!currentThreadId}
                         onClick={() => {
                           close();
-                          setReviewOpen(true);
+                          if (currentThreadId) setReviewTarget({
+                            threadId: currentThreadId,
+                            scope: captureCodexOperationScope(),
+                          });
                         }}
                       >
                         <ClipboardCheck size={16} />
@@ -1530,6 +1550,7 @@ export function Composer({
             key={currentThreadId ?? "new"}
             threadId={currentThreadId}
             turnId={currentTurnId}
+            onSteeringEcho={() => setDetailsOwner(null)}
             onSideChat={(message) => {
               if (currentThreadId)
                 void createSideChat(

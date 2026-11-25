@@ -3,7 +3,17 @@ import { resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
-export async function historyGateway(delayMs = 900) {
+export interface HistoryFixtureOptions {
+  turns: number;
+  repeatFirstEarlierPage?: boolean;
+  denseTurnsBefore?: number;
+  latestPageSize?: number;
+}
+
+export async function historyGateway(
+  delayMs = 900,
+  history?: HistoryFixtureOptions,
+) {
   const require = createRequire(resolve("apps/server/package.json"));
   const child = spawn(
     process.execPath,
@@ -11,6 +21,7 @@ export async function historyGateway(delayMs = 900) {
       require.resolve("tsx/cli"),
       resolve("tests/e2e/session-history-gateway-server.mts"),
       String(delayMs),
+      JSON.stringify(history ?? null),
     ],
     { stdio: ["pipe", "pipe", "pipe"] },
   );

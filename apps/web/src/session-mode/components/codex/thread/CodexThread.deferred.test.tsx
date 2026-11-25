@@ -18,9 +18,12 @@ vi.mock("@session/lib/eventStream", () => ({
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
-it("keeps the actual conversation readable and the sibling composer usable while rich rendering loads", () => {
+it("keeps the exact conversation and composer usable under one deadline across tab changes", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
   useCodexStore.setState({
     currentThreadId: "other",
     events: {
@@ -58,7 +61,7 @@ it("keeps the actual conversation readable and the sibling composer usable while
       ],
     },
   } as never);
-  render(
+  const view = render(
     <>
       <CodexThread threadId="owner" />
       <textarea aria-label="composer" />
@@ -72,42 +75,28 @@ it("keeps the actual conversation readable and the sibling composer usable while
   const composer = screen.getByRole("textbox", { name: "composer" });
   fireEvent.change(composer, { target: { value: "a saved draft" } });
   expect((composer as HTMLTextAreaElement).value).toBe("a saved draft");
-});
-
-it("turns an indefinitely pending rich renderer into a recoverable fallback", async () => {
-  vi.useFakeTimers();
-  useCodexStore.setState({
-    events: {
-      owner: [
-        {
-          method: "item/completed",
-          params: {
-            threadId: "owner",
-            turnId: "turn",
-            item: {
-              type: "agentMessage",
-              id: "answer",
-              text: "Cached answer while the renderer is unavailable",
-              phase: "final_answer",
-              memoryCitation: null,
-            },
-          },
-        },
-      ],
-    },
-  } as never);
-  render(<CodexThread threadId="owner" />);
 
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(12_000);
+    await vi.advanceTimersByTimeAsync(7_000);
+  });
+  view.rerender(
+    <>
+      <CodexThread threadId="other" />
+      <textarea aria-label="composer" />
+    </>,
+  );
+  expect(screen.getByText("Another target's answer")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5_000);
   });
 
   expect(
     screen.getByText(/完整消息渲染模块在 12 秒内没有完成/),
   ).toBeTruthy();
-  expect(
-    screen.getByText("Cached answer while the renderer is unavailable"),
-  ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "重试完整消息" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "刷新页面" })).toBeTruthy();
+  expect(screen.getByText("Another target's answer")).toBeTruthy();
+  expect(screen.queryByText("The captured owner's cached answer")).toBeNull();
+  expect(screen.getByRole("button", { name: "刷新并重试完整消息" })).toBeTruthy();
+  expect((composer as HTMLTextAreaElement).value).toBe("a saved draft");
 });

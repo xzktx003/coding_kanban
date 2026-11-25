@@ -25,6 +25,7 @@ import {
   type RenderEventContext,
 } from "./fileChangeLogic";
 import { IndividualFileChanges } from "./IndividualFileChanges";
+import type { FileChangeDetailTarget } from "./commandDetail";
 import { McpToolCallItem } from "./McpToolCallItem";
 import { ThreadFileChangesSummary } from "./ThreadFileChangesSummary";
 import { TurnPlan } from "./TurnPlan";
@@ -35,7 +36,6 @@ import { ReasoningSummaryItem } from "./ReasoningSummaryItem";
 import { NativeActivityItem } from "./NativeActivityItem";
 import { CodexContentOwner } from "../presentation/ownerContext";
 import { nativeToolJson } from "../presentation/nativeToolSemantics";
-import { isTranscriptMetadataOnly } from "../presentation/transcriptMetadata";
 import type { HookRunSummary } from "@session/bindings/v2/HookRunSummary";
 import { NativeHookPromptItem } from "./NativeHookStats";
 import {
@@ -161,20 +161,15 @@ const EventItemBody = ({
     update: t("fileChanges.edited"),
   };
 
+  // Chat projection records omitted patches on each file change.
   const renderFileChanges = (
     changes: FileUpdateChange[],
-    metadataOnly = false,
+    target: Omit<FileChangeDetailTarget, "expectedType">,
   ) => (
     <IndividualFileChanges
-      changes={
-        metadataOnly
-          ? changes.map((change) => ({
-              ...change,
-              transcriptMetadataOnly: true,
-            }))
-          : changes
-      }
+      changes={changes}
       fileChangeMap={fileChangeMap}
+      detailTarget={{ ...target, expectedType: "fileChange" }}
       getChangeCounts={getChangeCounts}
       getDiffViewerProps={getDiffViewerProps}
     />
@@ -292,10 +287,11 @@ const EventItemBody = ({
         case "sleep":
           return null;
         case "fileChange":
-          return renderFileChanges(
-            startedItem.changes,
-            isTranscriptMetadataOnly(startedItem),
-          );
+          return renderFileChanges(startedItem.changes, {
+            threadId: event.params.threadId,
+            turnId: event.params.turnId,
+            itemId: startedItem.id,
+          });
         default:
           return (
             <CollapsedJsonItem
@@ -336,10 +332,11 @@ const EventItemBody = ({
             <NativeHookPromptItem fragments={item.fragments} runs={hookRuns} />
           );
         case "fileChange":
-          return renderFileChanges(
-            item.changes,
-            isTranscriptMetadataOnly(item),
-          );
+          return renderFileChanges(item.changes, {
+            threadId: event.params.threadId,
+            turnId: event.params.turnId,
+            itemId: item.id,
+          });
         case "enteredReviewMode":
         case "exitedReviewMode":
         case "reasoning":

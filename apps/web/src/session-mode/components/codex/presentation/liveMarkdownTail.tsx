@@ -71,8 +71,13 @@ function startsGfmTable(lines: string[], index: number) {
 export function parseLiveBlocks(source: string): LiveBlock[] {
   const blocks: LiveBlock[] = [];
   const text: string[] = [];
-  const lines = source.split("\n");
-  let fence: { language: string; marker: string; lines: string[] } | null = null;
+  const lines = source.split(/\r\n|\n|\r/);
+  let fence: {
+    language: string;
+    marker: string;
+    indent: number;
+    lines: string[];
+  } | null = null;
   const flush = () => {
     if (!text.length) return;
     blocks.push({ type: "text", text: text.join("\n") });
@@ -80,16 +85,14 @@ export function parseLiveBlocks(source: string): LiveBlock[] {
   };
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
-    const marker = /^\s*(`{3,}|~{3,})([A-Za-z0-9_+-]*)\s*$/.exec(line);
-    if (
-      marker &&
-      (!fence ||
-        (!marker[2] &&
-          marker[1][0] === fence.marker[0] &&
-          marker[1].length >= fence.marker.length))
-    ) {
-      if (fence) {
-        flush();
+    const match = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (
+        match &&
+        match[2][0] === fence.marker[0] &&
+        match[2].length >= fence.marker.length &&
+        !match[3].trim()
+      ) {
         blocks.push({
           type: "code",
           language: fence.language || "text",
@@ -98,13 +101,20 @@ export function parseLiveBlocks(source: string): LiveBlock[] {
         });
         fence = null;
       } else {
-        flush();
-        fence = { language: marker[2], marker: marker[1], lines: [] };
+        let indent = 0;
+        while (indent < fence.indent && line[indent] === " ") indent++;
+        fence.lines.push(line.slice(indent));
       }
       continue;
     }
-    if (fence) {
-      fence.lines.push(line);
+    if (match && (match[2][0] === "~" || !match[3].includes("`"))) {
+      flush();
+      fence = {
+        language: match[3].trim().split(/\s+/, 1)[0],
+        marker: match[2],
+        indent: match[1].length,
+        lines: [],
+      };
       continue;
     }
     if (startsGfmTable(lines, index)) {

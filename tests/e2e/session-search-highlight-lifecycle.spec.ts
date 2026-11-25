@@ -211,6 +211,10 @@ for (const width of [1280, 390]) {
         .first()
         .click();
       const hidden = await observe(page);
+      if (width === 390)
+        await page
+          .getByRole("button", { name: "打开会话列表", exact: true })
+          .click();
       await page
         .getByRole("button", { name: "会话", exact: true })
         .first()

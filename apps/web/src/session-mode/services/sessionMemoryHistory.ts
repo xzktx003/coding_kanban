@@ -3,6 +3,26 @@ import type { CodexTranscriptBudgetResult } from "./codexTranscriptMemoryBudget"
 /** Local browser cursors are translated to passive native pagination, never sent as native cursors. */
 export const MEMORY_HISTORY_RESTART_CURSOR = "kanban-memory-reload:";
 export const memoryHistoryWindows = new Map<string, Set<string>>();
+const READING_THREAD_BYTES = 256 * 1024 * 1024;
+const READING_THREAD_EVENTS = 120_000;
+
+/** The selected reader uses the same allowance at publication and during reclamation. */
+export function activeHistoryReadingBudget(
+  id: string,
+  currentThreadId: string | null,
+) {
+  if (id !== currentThreadId) return;
+  const protectedTurnIds = memoryHistoryWindows.get(id);
+  if (!protectedTurnIds?.size) return;
+  return {
+    maxBytes: READING_THREAD_BYTES,
+    targetBytes: READING_THREAD_BYTES / 2,
+    maxEvents: READING_THREAD_EVENTS,
+    targetEvents: READING_THREAD_EVENTS / 2,
+    protectedTurnIds,
+  };
+}
+
 // Opaque reading lifetimes, not request IDs: concurrent pages share one intent.
 // Eviction invalidates old captures; absent entries never match a default token.
 const readingIntents = new Map<string, object>();

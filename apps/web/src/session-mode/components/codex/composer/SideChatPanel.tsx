@@ -134,11 +134,18 @@ function SideChat({
     }
     busy.current = true;
     setSending(true);
-    try {
+    const verifyDraft = async () => {
       await composerDrafts.flush(owner);
-      const currentDraft = readDraft(owner);
-      if (currentDraft.revision !== snapshot.revision || currentDraft.writeId !== snapshot.writeId || currentDraft.text !== snapshot.text || !composerDrafts.matches(owner,capturedContexts))
+      const current = readDraft(owner);
+      if (
+        current.revision !== snapshot.revision ||
+        current.writeId !== snapshot.writeId ||
+        current.text !== snapshot.text ||
+        !composerDrafts.matches(owner, capturedContexts)
+      )
         throw new Error("草稿在保存期间已变化，请核对后再发送");
+    };
+    try {
       const mode = running
         ? opposite
           ? settings.mode === "queue"
@@ -147,6 +154,7 @@ function SideChat({
           : settings.mode
         : "queue";
       if (mode === "steer" && !turnId) throw new Error("正在同步当前任务");
+      if (mode !== "steer") await verifyDraft();
       await followupService.submit(
         owner,
         {
@@ -162,6 +170,8 @@ function SideChat({
         turnId ?? undefined,
         undefined,
         deliveryContexts,
+        undefined,
+        mode === "steer" ? { verifyDraft } : undefined,
       );
       useSessionDraftStore.getState().clearSubmitted(owner, snapshot);
       draft.clear(ids);
@@ -485,6 +495,7 @@ function SideChat({
             snapshot={queueSnapshot}
             threadId={id}
             turnId={turnId}
+            onSteeringEcho={() => setDetailsOpen(false)}
           />
         </ComposerSheet>
       )}

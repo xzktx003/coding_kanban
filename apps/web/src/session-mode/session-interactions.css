@@ -2061,3 +2061,7 @@
   min-height: 36px;
   padding: 0 12px;
 }
+.session-mode .session-earlier-history button[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}

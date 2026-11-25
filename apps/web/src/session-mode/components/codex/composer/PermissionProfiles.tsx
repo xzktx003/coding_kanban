@@ -13,10 +13,12 @@ import { NativeComposerIcon } from "./NativeComposerIcon";
 export function PermissionProfiles({
   cwd,
   selected,
+  focusDisclosure,
   onSelect,
 }: {
   cwd: string | null;
   selected?: string | null;
+  focusDisclosure: () => void;
   onSelect: (id: string) => void;
 }) {
   const [rows, setRows] = useState<PermissionProfileSummary[]>([]);
@@ -35,19 +37,22 @@ export function PermissionProfiles({
     setLoading(true);
     setError(null);
     setRows([]);
-    void readWithDeadline(
-      (signal) =>
-        postJsonWithOptions<{
-          data: PermissionProfileSummary[];
-          nextCursor: string | null;
-        }>(
-          "/api/codex/permissionProfile/list",
-          { cwd, cursor, limit: 50 },
-          { signal, suppressToast: true },
-        ),
-      10_000,
-      controller.signal,
-    )
+    setNext(null);
+    // Allow an immediately discarded effect to abort before dispatching.
+    void Promise.resolve()
+      .then(() => readWithDeadline(
+        (signal) =>
+          postJsonWithOptions<{
+            data: PermissionProfileSummary[];
+            nextCursor: string | null;
+          }>(
+            "/api/codex/permissionProfile/list",
+            { cwd, cursor, limit: 50 },
+            { signal, suppressToast: true },
+          ),
+        10_000,
+        controller.signal,
+      ))
       .then((result) => {
         if (controller.signal.aborted) return;
         if (!isCodexOperationScopeCurrent(captured))
@@ -83,6 +88,12 @@ export function PermissionProfiles({
       scope.current = null;
     };
   }, [cwd, cursor, retry]);
+  const reload = (event: Event, update: () => void) => {
+    event.preventDefault();
+    // Transfer focus before resetting the page and removing its controls.
+    focusDisclosure();
+    update();
+  };
   return (
     <div className="session-native-permission-profiles">
       <div className="session-native-permission-heading">权限配置</div>
@@ -92,12 +103,19 @@ export function PermissionProfiles({
         </p>
       )}
       {error && (
-        <div className="px-3 py-2 text-xs" role="status">
-          <p>权限配置暂不可用</p>
-          <button type="button" onClick={() => setRetry((value) => value + 1)}>
+        <>
+          <p className="px-3 py-2 text-xs" role="status">权限配置暂不可用</p>
+          <DropdownMenuItem
+            onSelect={(event) => reload(event, () => setRetry((value) => value + 1))}
+          >
             重试读取
-          </button>
-        </div>
+          </DropdownMenuItem>
+        </>
+      )}
+      {!loading && !error && !rows.length && (
+        <p className="px-3 py-2 text-xs text-muted-foreground" role="status">
+          没有可用的权限配置
+        </p>
       )}
       {rows.map((row) => (
         <DropdownMenuItem
@@ -127,20 +145,14 @@ export function PermissionProfiles({
       ))}
       {next && (
         <DropdownMenuItem
-          onSelect={(event) => {
-            event.preventDefault();
-            setCursor(next);
-          }}
+          onSelect={(event) => reload(event, () => setCursor(next))}
         >
           更多权限配置
         </DropdownMenuItem>
       )}
       {cursor && (
         <DropdownMenuItem
-          onSelect={(event) => {
-            event.preventDefault();
-            setCursor(null);
-          }}
+          onSelect={(event) => reload(event, () => setCursor(null))}
         >
           返回首批权限配置
         </DropdownMenuItem>
