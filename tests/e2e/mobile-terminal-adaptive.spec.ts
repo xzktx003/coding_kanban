@@ -561,8 +561,26 @@ test("preserves IME composition, sends commands or paste exactly once, and keeps
   await expect(field(page)).toHaveValue("");
 
   await field(page).fill("pwd");
-  await toolbar.getByRole("button", { name: "更多按键" }).click();
-  await page.getByRole("button", { name: "仅粘贴" }).click();
+  const bar = (await toolbar.boundingBox())!;
+  const touch = await page.context().newCDPSession(page);
+  const y = Math.round(bar.y + bar.height / 2);
+  const start = Math.round(bar.x + bar.width - 24);
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: start, y }],
+  });
+  for (let step = 1; step <= 6; step++) {
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: start - step * 43, y }],
+    });
+  }
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect.poll(() => toolbar.evaluate((node) => node.scrollLeft)).toBeGreaterThan(100);
+  await expect(toolbar.getByRole("button", { name: /tmux 默认用作前缀键/ })).toBeInViewport();
+  await expect(field(page)).toBeFocused();
+  expect(writes).toHaveLength(2);
+  await toolbar.getByRole("button", { name: "仅粘贴" }).click();
   await expect
     .poll(() => writes)
     .toEqual([
@@ -963,13 +981,12 @@ test("copies only the dragged terminal selection and sends explicit terminal sho
   const keys = page.getByRole("toolbar", { name: "手机终端快捷键" });
   await keys.getByRole("button", { name: "中断当前输出或命令" }).click();
   await expect.poll(() => writes.map(({ input }) => input)).toEqual(["\x03"]);
-  await keys.getByRole("button", { name: "更多按键" }).click();
-  const more = page.getByRole("dialog", { name: "更多按键" });
-  await more.getByRole("button", { name: /tmux 默认用作前缀键/ }).click();
+  await expect(page.getByRole("dialog", { name: "更多按键" })).toHaveCount(0);
+  await keys.getByRole("button", { name: /tmux 默认用作前缀键/ }).click();
   await expect
     .poll(() => writes.map(({ input }) => input))
     .toEqual(["\x03", "\x02"]);
-  await more.getByRole("button", { name: "选择并复制" }).click();
+  await keys.getByRole("button", { name: "选择并复制" }).click();
   const copy = page.getByRole("group", { name: "选择并复制终端文本" });
   await expect(
     copy.getByRole("button", { name: "复制", exact: true }),

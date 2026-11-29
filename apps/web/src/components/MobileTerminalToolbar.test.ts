@@ -18,7 +18,7 @@ function render(visible: boolean) {
 }
 
 describe("MobileTerminalToolbar", () => {
-  it("keeps reading mode clear and presents the five frequent keys in order when open", () => {
+  it("keeps reading mode clear and presents all keys in one row with frequent keys first when open", () => {
     assert.equal(render(false), "");
     const markup = render(true);
     assert.match(markup, /role="toolbar"/);
@@ -26,9 +26,12 @@ describe("MobileTerminalToolbar", () => {
       markup,
       /<button[^>]+>Esc<\/button>.*>Tab<\/button>.*>↑<\/button>.*>↓<\/button>.*>Ctrl\+C<\/button>/,
     );
-    assert.match(markup, /aria-label="更多按键"/);
+    assert.doesNotMatch(markup, /更多按键|role="dialog"/);
     assert.match(markup, /中断当前输出或命令/);
     assert.match(markup, /按住 3 秒后连续发送/);
-    assert.doesNotMatch(markup, />Ctrl\+B<\/button>|仅粘贴/);
+    assert.match(
+      markup,
+      />Ctrl\+B<\/button>.*>Enter<\/button>.*发送组合键.*仅粘贴.*选择并复制/,
+    );
   });
 });

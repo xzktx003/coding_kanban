@@ -283,7 +283,8 @@ html.mobile-terminal-route body {
 
 .phone-terminal-header > .phone-terminal-icon,
 .phone-terminal-sidebar .phone-terminal-panel-header > .phone-terminal-icon,
-.phone-terminal-input-row > :is(.phone-terminal-icon, .phone-terminal-send-key) {
+.phone-terminal-input-row
+  > :is(.phone-terminal-icon, .phone-terminal-send-key) {
   border-color: var(--phone-control-border);
   background: var(--phone-raised);
   color: var(--phone-text);
@@ -403,15 +404,24 @@ html.mobile-terminal-route body {
 }
 
 .phone-terminal-keybar {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(44px, 1fr));
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  overscroll-behavior-inline: contain;
   overflow-x: auto;
   gap: 8px;
   padding: 5px max(8px, env(safe-area-inset-right)) 0
     max(8px, env(safe-area-inset-left));
 }
 
+.phone-terminal-keybar > *,
+.phone-terminal-key-chord > * {
+  flex: 0 0 auto;
+}
+
 .phone-terminal-key {
+  white-space: nowrap;
+  min-width: 44px;
   border-color: var(--phone-control-border);
   background: var(--phone-raised);
   font-size: 13px;
@@ -845,9 +855,7 @@ html.mobile-terminal-route body {
   }
 }
 
-.phone-terminal-sheet-actions,
-.phone-terminal-key-grid,
-.phone-terminal-key-chord {
+.phone-terminal-sheet-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -879,6 +887,11 @@ html.mobile-terminal-route body {
 .phone-terminal-touch-help ul {
   padding-inline-start: 18px;
   margin-top: 0;
+}
+
+.phone-terminal-key-chord {
+  display: flex;
+  gap: 6px;
 }
 
 .phone-terminal-key-chord > :is(input, select) {

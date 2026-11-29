@@ -1,4 +1,3 @@
-import { Ellipsis } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 
 import { TerminalInputNotWrittenError } from "../lib/api";
@@ -13,7 +12,6 @@ import {
   type MobilePressRepeater,
   type MobileTerminalControlId,
 } from "../lib/mobile-terminal-controls";
-import { MobileTerminalDialog } from "./MobileTerminalDialog";
 
 const QUICK_KEYS: readonly MobileTerminalControlId[] = [
   "escape",
@@ -38,7 +36,6 @@ export function MobileTerminalToolbar({
   onSelectText: () => void;
   onSendInput: (input: string) => Promise<void>;
 }) {
-  const [showMore, setShowMore] = useState(false);
   const [shifted, setShifted] = useState(false);
   const [modifier, setModifier] = useState<"Ctrl" | "Alt">("Ctrl");
   const [letter, setLetter] = useState("");
@@ -83,6 +80,14 @@ export function MobileTerminalToolbar({
     }, 0);
   };
 
+  const keepComposerFocus = (event: PointerEvent<HTMLButtonElement>) => {
+    if (
+      document.activeElement?.classList.contains("mobile-agent-composer-input")
+    ) {
+      event.preventDefault();
+    }
+  };
+
   const controlButton = (id: MobileTerminalControlId) => {
     const control = MOBILE_TERMINAL_CONTROLS.find((item) => item.id === id)!;
     const repeats = isMobileTerminalControlRepeatable(id);
@@ -107,13 +112,7 @@ export function MobileTerminalToolbar({
         }}
         onPointerDown={(event: PointerEvent<HTMLButtonElement>) => {
           if (event.button !== 0) return;
-          if (
-            document.activeElement?.classList.contains(
-              "mobile-agent-composer-input",
-            )
-          ) {
-            event.preventDefault();
-          }
+          keepComposerFocus(event);
           if (!repeats || disabled) return;
           stopRepeat();
           holdRef.current = { id, x: event.clientX, y: event.clientY };
@@ -160,7 +159,7 @@ export function MobileTerminalToolbar({
   const chord = getMobileTerminalLetterChord(modifier, letter);
   return (
     <>
-      {(visible || showMore) && (
+      {visible && (
         <div
           aria-label="手机终端快捷键"
           className="phone-terminal-keybar"
@@ -168,52 +167,18 @@ export function MobileTerminalToolbar({
         >
           {QUICK_KEYS.map(controlButton)}
           <button
-            aria-label="更多按键"
-            aria-expanded={showMore}
+            aria-pressed={shifted}
             className="phone-terminal-key"
-            onPointerDown={(event) => {
-              if (
-                document.activeElement?.classList.contains(
-                  "mobile-agent-composer-input",
-                )
-              ) {
-                event.preventDefault();
-              }
-            }}
-            onClick={(event) => {
-              setShowMore(true);
-              event.currentTarget.focus({ preventScroll: true });
-            }}
+            disabled={disabled}
+            onPointerDown={keepComposerFocus}
+            onClick={() => setShifted((value) => !value)}
             type="button"
           >
-            <Ellipsis size={19} aria-hidden />
+            Shift
           </button>
-        </div>
-      )}
-      {inputError && !showMore && (
-        <div className="phone-terminal-shortcut-error" role="alert">
-          {inputError}
-        </div>
-      )}
-      {showMore && (
-        <MobileTerminalDialog
-          title="更多按键"
-          onClose={() => setShowMore(false)}
-        >
-          <div className="phone-terminal-key-grid">
-            <button
-              aria-pressed={shifted}
-              className="phone-terminal-key"
-              disabled={disabled}
-              onClick={() => setShifted((value) => !value)}
-              type="button"
-            >
-              Shift
-            </button>
-            {MOBILE_TERMINAL_CONTROLS.filter(
-              ({ id }) => !QUICK_KEYS.includes(id),
-            ).map(({ id }) => controlButton(id))}
-          </div>
+          {MOBILE_TERMINAL_CONTROLS.filter(
+            ({ id }) => !QUICK_KEYS.includes(id),
+          ).map(({ id }) => controlButton(id))}
           <form
             className="phone-terminal-key-chord"
             onSubmit={(event) => {
@@ -243,38 +208,35 @@ export function MobileTerminalToolbar({
             <button
               className="phone-terminal-key"
               disabled={disabled || !chord}
+              onPointerDown={keepComposerFocus}
               type="submit"
             >
               发送组合键
             </button>
           </form>
-          {inputError && (
-            <div className="phone-terminal-shortcut-error" role="alert">
-              {inputError}
-            </div>
-          )}
-          <div className="phone-terminal-sheet-actions">
-            <button
-              disabled={!canPaste}
-              onClick={() => {
-                setShowMore(false);
-                onPaste();
-              }}
-              type="button"
-            >
-              仅粘贴
-            </button>
-            <button
-              onClick={() => {
-                setShowMore(false);
-                onSelectText();
-              }}
-              type="button"
-            >
-              选择并复制
-            </button>
-          </div>
-        </MobileTerminalDialog>
+          <button
+            className="phone-terminal-key"
+            disabled={!canPaste}
+            onPointerDown={keepComposerFocus}
+            onClick={onPaste}
+            type="button"
+          >
+            仅粘贴
+          </button>
+          <button
+            className="phone-terminal-key"
+            onPointerDown={keepComposerFocus}
+            onClick={onSelectText}
+            type="button"
+          >
+            选择并复制
+          </button>
+        </div>
+      )}
+      {inputError && (
+        <div className="phone-terminal-shortcut-error" role="alert">
+          {inputError}
+        </div>
       )}
     </>
   );
