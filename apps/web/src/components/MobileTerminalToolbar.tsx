@@ -14,11 +14,14 @@ import {
 } from "../lib/mobile-terminal-controls";
 
 const QUICK_KEYS: readonly MobileTerminalControlId[] = [
-  "escape",
+  "enter",
   "tab",
+  "escape",
   "arrow-up",
   "arrow-down",
-  "interrupt",
+  "arrow-left",
+  "arrow-right",
+  "backspace",
 ];
 
 export function MobileTerminalToolbar({

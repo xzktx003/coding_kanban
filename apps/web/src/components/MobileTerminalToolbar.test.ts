@@ -24,14 +24,14 @@ describe("MobileTerminalToolbar", () => {
     assert.match(markup, /role="toolbar"/);
     assert.match(
       markup,
-      /<button[^>]+>Esc<\/button>.*>Tab<\/button>.*>↑<\/button>.*>↓<\/button>.*>Ctrl\+C<\/button>/,
+      /<button[^>]+>Enter<\/button>.*>Tab<\/button>.*>Esc<\/button>.*>↑<\/button>.*>↓<\/button>.*>←<\/button>.*>→<\/button>.*>⌫<\/button>.*>Shift<\/button>.*>Ctrl\+C<\/button>/,
     );
     assert.doesNotMatch(markup, /更多按键|role="dialog"/);
     assert.match(markup, /中断当前输出或命令/);
     assert.match(markup, /按住 3 秒后连续发送/);
     assert.match(
       markup,
-      />Ctrl\+B<\/button>.*>Enter<\/button>.*发送组合键.*仅粘贴.*选择并复制/,
+      />Ctrl\+B<\/button>.*发送组合键.*仅粘贴.*选择并复制/,
     );
   });
 });
